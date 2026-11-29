@@ -21,11 +21,24 @@ if str(ROOT) not in sys.path:
 
 import streamlit as st  # noqa: E402
 
+from app.config import llm_ready, vlm_ready  # noqa: E402
+from app.db.conn import init_db  # noqa: E402
+from app.services.ledger import count_transactions  # noqa: E402
 from app.ui.page_bills import render as render_bills  # noqa: E402
 from app.ui.page_budget import render as render_budget  # noqa: E402
 from app.ui.page_chat import render as render_chat  # noqa: E402
 from app.ui.page_record import render as render_record  # noqa: E402
 from app.ui.page_stats import render as render_stats  # noqa: E402
+
+# ---------- 首次启动自动建表（A） ----------
+# 全新克隆 data/ 里只有 .gitkeep，没有库文件，不建表后面全是 "no such table"。
+# 只判"文件存不存在"有个坑：连库时 sqlite 会先自动建一个 0 字节文件——
+# 万一哪次没建表就退出，下次文件在、表不在，exists() 就漏了。
+# 所以直接试一句查询，失败才建表；init_db 里全是 IF NOT EXISTS，重复执行安全。
+try:
+    count_transactions()
+except Exception:
+    init_db()
 
 st.set_page_config(page_title="记账助手", page_icon="💰", layout="wide")
 
@@ -35,8 +48,13 @@ with st.sidebar:
     st.caption("2026 GDUF · 方向一 · 选题 A")
     st.divider()
 
-    # 第 9 天之后由 A 补：显示模型是否已配置、当前库里有几笔账
-    st.caption("状态：骨架阶段")
+    # 数据与模型状态（A）：数据库在上面已保证建好，这里直接查
+    st.caption(f"📒 已记账 {count_transactions()} 笔")
+
+    llm_ok = llm_ready()
+    st.caption(f"{'✅' if llm_ok else '⚪'} 文本模型：{'已配置' if llm_ok else '未配置（走离线兜底）'}")
+    vlm_ok = vlm_ready()
+    st.caption(f"{'✅' if vlm_ok else '⚪'} 视觉模型：{'已配置' if vlm_ok else '未配置（图片识别不可用）'}")
 
     st.divider()
     st.caption("团队：A 数据+统计预算页 / B AI+对话页 / C 图片+记账账单页")

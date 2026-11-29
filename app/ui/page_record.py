@@ -493,7 +493,6 @@ def render_confirm_card(record: dict) -> dict | None:
             st.caption("✅ 已用大模型解析")
         else:
             st.caption("解析方式未标记")
-
         elapsed = record.get("_elapsed")
         if isinstance(elapsed, (int, float)):
             st.caption(f"⏱ 本次识别耗时 {elapsed:.1f} 秒（答辩时可以现场报这个数）")
@@ -599,6 +598,9 @@ def _compose_record(record: dict, *, amount: float, direction: str, category: st
 
     ⚠️ source 必须从草稿继承：小票识别传的是 receipt，写死成 text 的话，
     数据库里就分不出"这张账是拍照来的还是打字来的"——答辩要统计三种录入方式会直接翻车。
+
+    ⚠️ 不带 missing_fields：它是确认卡片的展示字段，不在 add_transaction 的
+    入库契约里（ledger._ADD_FIELDS 是白名单，多带一个键会直接抛 ValueError）。
     """
     return {
         "amount": round(float(amount), 2),
