@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import date, datetime, timedelta
 
 import streamlit as st
@@ -267,12 +268,27 @@ def _parse_text(text: str) -> tuple[dict, str]:
     return _normalize(_demo_parse(text), text), note
 
 
+# 入库允许的字段（和 A 的 add_transaction 契约一致）。
+# 页面内部字段（_id / _note / _source）和界面用的 missing_fields 都不许传进去：
+# A 那边如果给 add_transaction 加了 ADD_FIELDS 白名单，多传一个未知字段就会报错。
+_CONTRACT_FIELDS = (
+    "occurred_at", "amount", "direction", "category", "subcategory",
+    "merchant", "note", "source", "raw_input", "confidence",
+)
+
+
+def _payload(record: dict) -> dict:
+    """只留下入库契约里的字段（纯函数，方便测试）。"""
+    return {k: record[k] for k in _CONTRACT_FIELDS if k in record}
+
+
 def _save_record(record: dict) -> tuple[int | None, str]:
     """record -> (数据库 id, 说明)。id 为 None 表示没入库（演示模式）。
 
-    ⚠️ 传出去的 record 不许带 "_id" 这类页面内部字段，入库函数只认契约里的字段。
+    ⚠️ 只传契约字段。页面内部字段（`_id` / `_note` / `_source`）和
+       `missing_fields`（那是 UI 的判断依据，不是数据库列）一律不传。
     """
-    payload = {k: v for k, v in record.items() if not k.startswith("_")}
+    payload = _payload(record)
 
     if _add_transaction_from_a is None:
         return None, "还没找到 A 的 add_transaction()，这笔账只放在本次会话里，刷新就没了。"
@@ -406,6 +422,9 @@ def _apply_pending() -> None:
         return
     if pend.get("drop_draft"):
         _drop_draft_state()
+    if pend.get("clear_upload"):
+        # 记完一笔就把已选图片清掉，否则下一笔容易误点同一张
+        st.session_state.pop("rec_upload", None)
     if "text" in pend:
         st.session_state["rec_text"] = pend["text"]
     if pend.get("flash"):
@@ -464,6 +483,10 @@ def render_confirm_card(record: dict) -> dict | None:
             st.caption("✅ 已用大模型解析")
         else:
             st.caption("解析方式未标记")
+
+        elapsed = record.get("_elapsed")
+        if isinstance(elapsed, (int, float)):
+            st.caption(f"⏱ 本次识别耗时 {elapsed:.1f} 秒（答辩时可以现场报这个数）")
 
         missing = list(record.get("missing_fields") or [])
         if missing:
@@ -646,6 +669,8 @@ def render() -> None:
         )
         if uploaded is not None:
             st.caption(f"{uploaded.name} · {uploaded.size / 1024:.0f} KB")
+            # 人工修正时最需要的就是"对一眼原图"，否则只能靠记忆核对金额
+            st.image(uploaded, caption="原图（和下面的卡片对照着看）", width=280)
         ocr_clicked = st.button(
             "识别这张图",
             key="rec_ocr",
@@ -659,14 +684,17 @@ def render() -> None:
         else:
             try:
                 # ReceiptError 继承 ValueError：格式不对、不是小票、没 Key 都走这里
+                started = time.perf_counter()
                 with st.spinner("正在识别这张图…（视觉模型约 3-5 秒）"):
                     result = _extract_receipt_from_c(
                         uploaded.getvalue(), uploaded.type or "image/jpeg"
                     )
+                elapsed = time.perf_counter() - started
             except ValueError as exc:
                 st.error(f"识别失败：{exc}")
             else:
                 record = _record_from_ocr(result)
+                record["_elapsed"] = elapsed
                 record["_id"] = int(st.session_state.get("rec_draft_seq", 0)) + 1
                 st.session_state["rec_draft_seq"] = record["_id"]
                 st.session_state["rec_draft"] = record
@@ -696,6 +724,7 @@ def render() -> None:
             st.session_state["rec_pending"] = {
                 "drop_draft": True,
                 "text": "",
+                "clear_upload": True,
                 "flash": _flash_text(edited, tx_id),
                 "warn": warn or None,
             }
