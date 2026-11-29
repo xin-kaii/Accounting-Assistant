@@ -706,8 +706,11 @@ def render() -> None:
 
     draft = st.session_state.get("rec_draft")
     if draft is not None:
-        if draft.get("_note"):
-            st.caption(f"⚠️ {draft['_note']}")
+        # 小票识别的来源信息卡片里已经显示（"已用小票识别"），这里不再重复；
+        # 只有兜底解析那种"需要提醒"的说明才前置 ⚠️，正常信息不加图标。
+        if draft.get("_note") and draft.get("_source") != "vision":
+            prefix = "⚠️ " if draft.get("_source") == "fallback" else ""
+            st.caption(prefix + draft["_note"])
 
         edited = render_confirm_card(draft)
         if edited is not None:
