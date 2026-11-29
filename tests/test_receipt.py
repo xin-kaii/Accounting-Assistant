@@ -107,6 +107,17 @@ def test_falls_back_to_total_when_no_paid():
     assert _normalize({"amount": None, "total": 36.0})["amount"] == 36.0
 
 
+def test_internal_missing_fields_are_dropped():
+    """模型把 paid/total 列进 missing_fields 时，不能原样显示给用户。"""
+    result = _normalize({"amount": 13.4, "missing_fields": ["paid", "total", "raw_text"]})
+    assert result["missing_fields"] == []
+
+
+def test_amount_missing_is_kept():
+    result = _normalize({"amount": None, "missing_fields": ["amount", "paid"]})
+    assert result["missing_fields"] == ["amount"]
+
+
 @pytest.mark.parametrize(
     "raw,expected",
     [

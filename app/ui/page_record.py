@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import date, datetime, timedelta
 
 import streamlit as st
@@ -209,7 +210,11 @@ def _normalize(raw: dict, text: str) -> dict:
     if direction not in DIRECTIONS:
         direction = DIRECTION_EXPENSE
 
-    missing = [str(x) for x in (raw.get("missing_fields") or []) if str(x)]
+    # 只保留卡片上真实可改的字段（B 的解析器也可能返回 paid/total 之类内部字段）
+    missing = [
+        str(x) for x in (raw.get("missing_fields") or [])
+        if str(x) in _MISSING_HINTS
+    ]
     if amount is None and "amount" not in missing:
         missing.append("amount")
     if amount is not None and "amount" in missing:
@@ -267,12 +272,27 @@ def _parse_text(text: str) -> tuple[dict, str]:
     return _normalize(_demo_parse(text), text), note
 
 
+# 入库允许的字段（和 A 的 add_transaction 契约一致）。
+# 页面内部字段（_id / _note / _source）和界面用的 missing_fields 都不许传进去：
+# A 那边如果给 add_transaction 加了 ADD_FIELDS 白名单，多传一个未知字段就会报错。
+_CONTRACT_FIELDS = (
+    "occurred_at", "amount", "direction", "category", "subcategory",
+    "merchant", "note", "source", "raw_input", "confidence",
+)
+
+
+def _payload(record: dict) -> dict:
+    """只留下入库契约里的字段（纯函数，方便测试）。"""
+    return {k: record[k] for k in _CONTRACT_FIELDS if k in record}
+
+
 def _save_record(record: dict) -> tuple[int | None, str]:
     """record -> (数据库 id, 说明)。id 为 None 表示没入库（演示模式）。
 
-    ⚠️ 传出去的 record 不许带 "_id" 这类页面内部字段，入库函数只认契约里的字段。
+    ⚠️ 只传契约字段。页面内部字段（`_id` / `_note` / `_source`）和
+       `missing_fields`（那是 UI 的判断依据，不是数据库列）一律不传。
     """
-    payload = {k: v for k, v in record.items() if not k.startswith("_")}
+    payload = _payload(record)
 
     if _add_transaction_from_a is None:
         return None, "还没找到 A 的 add_transaction()，这笔账只放在本次会话里，刷新就没了。"
@@ -334,7 +354,7 @@ def _record_from_ocr(result: dict) -> dict:
 # 卡片的控件 key：rec_<draft_id>_<字段名>。
 # 用 draft_id 区分"这一次解析"，换一句话就要换一套 key，否则控件还留着上次的值。
 _CARD_FIELDS = ("amount", "direction", "category", "date", "time",
-                "merchant", "note", "sub", "save", "cancel", "ack")
+                "merchant", "note", "sub", "save", "cancel", "ack", "now")
 
 _EXAMPLES = (
     "午饭 25，和同事 AA",
@@ -406,6 +426,15 @@ def _apply_pending() -> None:
         return
     if pend.get("drop_draft"):
         _drop_draft_state()
+    kid_now = pend.get("set_now")
+    if kid_now:
+        # 控件已经画出来之后不能再改值，所以只在这里（所有控件创建之前）改
+        now = datetime.now()
+        st.session_state[f"rec_{kid_now}_date"] = now.date()
+        st.session_state[f"rec_{kid_now}_time"] = now.time().replace(second=0, microsecond=0)
+    if pend.get("clear_upload"):
+        # 记完一笔就把已选图片清掉，否则下一笔容易误点同一张
+        st.session_state.pop("rec_upload", None)
     if "text" in pend:
         st.session_state["rec_text"] = pend["text"]
     if pend.get("flash"):
@@ -464,6 +493,9 @@ def render_confirm_card(record: dict) -> dict | None:
             st.caption("✅ 已用大模型解析")
         else:
             st.caption("解析方式未标记")
+        elapsed = record.get("_elapsed")
+        if isinstance(elapsed, (int, float)):
+            st.caption(f"⏱ 本次识别耗时 {elapsed:.1f} 秒（答辩时可以现场报这个数）")
 
         missing = list(record.get("missing_fields") or [])
         if missing:
@@ -517,7 +549,12 @@ def render_confirm_card(record: dict) -> dict | None:
                 "我已逐项核对金额、类别、时间、商户", key=key("ack")
             )
 
-        btn_save_col, btn_cancel_col, _ = st.columns([1, 1, 3])
+        btn_now_col, btn_save_col, btn_cancel_col = st.columns([1, 1, 1.6])
+        # OCR 常认出老截图上的日期（比如 2020 年），翻日历要翻好几年；
+        # 一键把日期+时间设成现在，比手动翻快得多。
+        if btn_now_col.button("📅 用今天", width="stretch", key=key("now")):
+            st.session_state["rec_pending"] = {"set_now": kid}
+            st.rerun()
         save = btn_save_col.button(
             "✅ 确认记账", type="primary", width="stretch",
             disabled=(amount <= 0) or (needs_review and not acknowledged),
@@ -646,6 +683,8 @@ def render() -> None:
         )
         if uploaded is not None:
             st.caption(f"{uploaded.name} · {uploaded.size / 1024:.0f} KB")
+            # 人工修正时最需要的就是"对一眼原图"，否则只能靠记忆核对金额
+            st.image(uploaded, caption="原图（和下面的卡片对照着看）", width=280)
         ocr_clicked = st.button(
             "识别这张图",
             key="rec_ocr",
@@ -659,14 +698,17 @@ def render() -> None:
         else:
             try:
                 # ReceiptError 继承 ValueError：格式不对、不是小票、没 Key 都走这里
+                started = time.perf_counter()
                 with st.spinner("正在识别这张图…（视觉模型约 3-5 秒）"):
                     result = _extract_receipt_from_c(
                         uploaded.getvalue(), uploaded.type or "image/jpeg"
                     )
+                elapsed = time.perf_counter() - started
             except ValueError as exc:
                 st.error(f"识别失败：{exc}")
             else:
                 record = _record_from_ocr(result)
+                record["_elapsed"] = elapsed
                 record["_id"] = int(st.session_state.get("rec_draft_seq", 0)) + 1
                 st.session_state["rec_draft_seq"] = record["_id"]
                 st.session_state["rec_draft"] = record
@@ -677,8 +719,11 @@ def render() -> None:
 
     draft = st.session_state.get("rec_draft")
     if draft is not None:
-        if draft.get("_note"):
-            st.caption(f"⚠️ {draft['_note']}")
+        # 小票识别的来源信息卡片里已经显示（"已用小票识别"），这里不再重复；
+        # 只有兜底解析那种"需要提醒"的说明才前置 ⚠️，正常信息不加图标。
+        if draft.get("_note") and draft.get("_source") != "vision":
+            prefix = "⚠️ " if draft.get("_source") == "fallback" else ""
+            st.caption(prefix + draft["_note"])
 
         edited = render_confirm_card(draft)
         if edited is not None:
@@ -696,6 +741,7 @@ def render() -> None:
             st.session_state["rec_pending"] = {
                 "drop_draft": True,
                 "text": "",
+                "clear_upload": True,
                 "flash": _flash_text(edited, tx_id),
                 "warn": warn or None,
             }
