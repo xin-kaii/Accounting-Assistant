@@ -267,12 +267,27 @@ def _parse_text(text: str) -> tuple[dict, str]:
     return _normalize(_demo_parse(text), text), note
 
 
+# 入库允许的字段（和 A 的 add_transaction 契约一致）。
+# 页面内部字段（_id / _note / _source）和界面用的 missing_fields 都不许传进去：
+# A 那边如果给 add_transaction 加了 ADD_FIELDS 白名单，多传一个未知字段就会报错。
+_CONTRACT_FIELDS = (
+    "occurred_at", "amount", "direction", "category", "subcategory",
+    "merchant", "note", "source", "raw_input", "confidence",
+)
+
+
+def _payload(record: dict) -> dict:
+    """只留下入库契约里的字段（纯函数，方便测试）。"""
+    return {k: record[k] for k in _CONTRACT_FIELDS if k in record}
+
+
 def _save_record(record: dict) -> tuple[int | None, str]:
     """record -> (数据库 id, 说明)。id 为 None 表示没入库（演示模式）。
 
-    ⚠️ 传出去的 record 不许带 "_id" 这类页面内部字段，入库函数只认契约里的字段。
+    ⚠️ 只传契约字段。页面内部字段（`_id` / `_note` / `_source`）和
+       `missing_fields`（那是 UI 的判断依据，不是数据库列）一律不传。
     """
-    payload = {k: v for k, v in record.items() if not k.startswith("_")}
+    payload = _payload(record)
 
     if _add_transaction_from_a is None:
         return None, "还没找到 A 的 add_transaction()，这笔账只放在本次会话里，刷新就没了。"
@@ -571,7 +586,6 @@ def _compose_record(record: dict, *, amount: float, direction: str, category: st
         "note": (note or "").strip() or None,
         "occurred_at": occurred_at,
         "confidence": record.get("confidence"),
-        "missing_fields": [],
         "raw_input": record.get("raw_input"),
         "source": record.get("source") or SOURCE_TEXT,
     }
