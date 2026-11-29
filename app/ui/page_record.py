@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import date, datetime, timedelta
 
 import streamlit as st
@@ -421,6 +422,9 @@ def _apply_pending() -> None:
         return
     if pend.get("drop_draft"):
         _drop_draft_state()
+    if pend.get("clear_upload"):
+        # 记完一笔就把已选图片清掉，否则下一笔容易误点同一张
+        st.session_state.pop("rec_upload", None)
     if "text" in pend:
         st.session_state["rec_text"] = pend["text"]
     if pend.get("flash"):
@@ -479,6 +483,10 @@ def render_confirm_card(record: dict) -> dict | None:
             st.caption("✅ 已用大模型解析")
         else:
             st.caption("解析方式未标记")
+
+        elapsed = record.get("_elapsed")
+        if isinstance(elapsed, (int, float)):
+            st.caption(f"⏱ 本次识别耗时 {elapsed:.1f} 秒（答辩时可以现场报这个数）")
 
         missing = list(record.get("missing_fields") or [])
         if missing:
@@ -658,6 +666,8 @@ def render() -> None:
         )
         if uploaded is not None:
             st.caption(f"{uploaded.name} · {uploaded.size / 1024:.0f} KB")
+            # 人工修正时最需要的就是"对一眼原图"，否则只能靠记忆核对金额
+            st.image(uploaded, caption="原图（和下面的卡片对照着看）", width=280)
         ocr_clicked = st.button(
             "识别这张图",
             key="rec_ocr",
@@ -671,14 +681,17 @@ def render() -> None:
         else:
             try:
                 # ReceiptError 继承 ValueError：格式不对、不是小票、没 Key 都走这里
+                started = time.perf_counter()
                 with st.spinner("正在识别这张图…（视觉模型约 3-5 秒）"):
                     result = _extract_receipt_from_c(
                         uploaded.getvalue(), uploaded.type or "image/jpeg"
                     )
+                elapsed = time.perf_counter() - started
             except ValueError as exc:
                 st.error(f"识别失败：{exc}")
             else:
                 record = _record_from_ocr(result)
+                record["_elapsed"] = elapsed
                 record["_id"] = int(st.session_state.get("rec_draft_seq", 0)) + 1
                 st.session_state["rec_draft_seq"] = record["_id"]
                 st.session_state["rec_draft"] = record
@@ -708,6 +721,7 @@ def render() -> None:
             st.session_state["rec_pending"] = {
                 "drop_draft": True,
                 "text": "",
+                "clear_upload": True,
                 "flash": _flash_text(edited, tx_id),
                 "warn": warn or None,
             }
