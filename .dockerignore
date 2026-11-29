@@ -8,8 +8,22 @@ __pycache__
 .env
 .env.local
 docs
-samples/receipts/*.jpg
-samples/receipts/*.png
+# 测试与样例不进镜像（跑容器用不到；真实小票照片可能带个人信息）
+tests
+samples
+assets
+# 本地工具与文档，容器里没有用处
+*.md
+run.bat
+run.sh
+docker-compose.yml
+.zcode
+# 没设 TEMP 的 Git Bash 里 pytest/mkdtemp 临时目录会落在项目根
+pytest-of-*
+ledger_test_*
+demo_*
+tmp*
+# 上面已含 data/*.db，这里保留目录本身的 .gitkeep 进镜像也无妨
 data/*.db
 *.log
 .DS_Store

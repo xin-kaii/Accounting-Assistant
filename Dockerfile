@@ -20,13 +20,18 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # ---------- pip 源：国内构建快；评审想用官方源就加参数 ----------
-# docker compose build --build-arg PIP_INDEX_URL=https://pypi.org/simple
-ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+# 默认用阿里云：2026-11-29 实测清华 tuna 返回 403（流式限流），构建会直接挂在
+# pip install 那一步；阿里云和 pypi.org 都返回 200。镜像源会变，构建失败先换源：
+#   官方源  docker compose build --build-arg PIP_INDEX_URL=https://pypi.org/simple
+#   清华源  docker compose build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 RUN pip config set global.index-url "$PIP_INDEX_URL"
 
 # ---------- 先装依赖再拷代码：改代码时不用重装（Docker 层缓存）----------
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+# 装精简运行时版：接口/测试依赖（fastapi、uvicorn、pytest、httpx）只本地用，
+# 不进镜像——镜像瘦一截，攻击面也小一截。依赖变更要同步 requirements-runtime.txt。
+COPY requirements-runtime.txt .
+RUN pip install -r requirements-runtime.txt
 
 # ---------- 非 root 用户：root 跑容器是安全扣分项 ----------
 RUN useradd --create-home --uid 1000 appuser
