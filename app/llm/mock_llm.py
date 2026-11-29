@@ -19,7 +19,10 @@
 - 只给原价+折扣、不给实付：100元打8折
 - 一条消息多笔：午饭25，打车30
 - 万/千简写：3万5（当前只认 3万，不认后面的 5 千）
-- 绝对日期：11月20号 会写入 occurred_at（年份取今年）；2月30号等非法日期回退今天
+- 绝对日期：11月20号（年份取今年）、2026-11-25 / 2026/11/25 / 2026.11.25（年份以用户写的为准）、
+  11-25 / 11/25（年份取今年）都会写入 occurred_at；2月30号等非法日期回退今天
+- 优惠：「用券减3 / 省了5块」会按 主价格−优惠 记实付并在 note 留痕；
+  只有满减门槛没有实付、或优惠额 ≥ 主价格时置 None 走人工确认，不静默记错
 """
 
 from __future__ import annotations
@@ -109,6 +112,14 @@ EXPENSE_WINDOW = 3
 COUPON_FACE_RE = re.compile(r"(?:优惠)?券")
 # 中文绝对日期："11月20号/11月20日"（用于 occurred_at，年份取今年）
 CN_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})月(\d{1,2})[号日](?!\d)")
+# 完整数字日期："2026-11-25 / 2026/11/25 / 2026.11.25"，年份以用户写的为准
+ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)")
+# 短数字日期："11-25 / 11/25"，年份取今年（DATE_RE 已把这类数字屏蔽为非金额，不会误抓成钱）
+SHORT_NUM_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})[-/](\d{1,2})(?!\d)")
+# 优惠额："减3 / 省了5 / 优惠5 / 立减10 / 抵扣20"后面的数字（主价格仍由 _pick_amount 选）
+DISCOUNT_RE = re.compile(r"(?:减|省|优惠|立减|抵扣)[了掉]?\s*(\d+(?:\.\d+)?)\s*(?:元|块)?")
+# 句中出现这些词说明选中的金额本身就是实付，不再做减法
+PAID_AMOUNT_CUES = ("实付", "券后", "到手价", "优惠后", "折后")
 
 
 def _mask_non_amounts(text: str) -> str:
@@ -157,8 +168,9 @@ def _pick_amount(text: str) -> tuple[float | None, int, int]:
         actual = any(cue in before for cue in ACTUAL_CUES)
         # negative 拆成"金额前/金额后"：原价50/满100减20 的修饰词在金额前，是坏金额；
         # "奶茶15，用券减3"的"券"在 15 后面，15 本身仍是主价格，不能整句放弃
+        # 边缘线索允许中间隔"了/掉"：省了5 / 减掉20 里的优惠数字同样要排除
         neg_before = any(cue in before for cue in NEGATIVE_CUES) or any(
-            before.endswith(cue) for cue in NEGATIVE_EDGE_CUES
+            re.search(rf"{cue}[了掉]?\s*$", before) for cue in NEGATIVE_EDGE_CUES
         )
         neg_after = any(cue in after for cue in NEGATIVE_CUES)
         # 券面额："3元券/3元优惠券"，金额本身是券的面值，不是消费
@@ -271,23 +283,79 @@ def _detect_direction(text: str, amount: float | None, amount_start: int, amount
     return DIRECTION_EXPENSE, False
 
 
+def _safe_replace(now: datetime, year: int, month: int, day: int) -> datetime | None:
+    """按年月日构造日期；非法日期（月越界、2 月 30 等）返回 None，调用方回退今天。"""
+    try:
+        return now.replace(year=year, month=month, day=day)
+    except ValueError:
+        return None
+
+
+def _resolve_date(text: str, now: datetime) -> datetime:
+    """选消费日期，优先级：完整数字日期 > 中文月日 > 短数字日期 > 前天 > 昨天 > 今天。
+
+    任一日期格式命中但非法时，按既有容错直接回退今天（不再往下猜相对日期）。
+    """
+    m_iso = ISO_DATE_RE.search(text)
+    if m_iso:
+        return _safe_replace(now, int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))) or now
+    m_cn = CN_DATE_RE.search(text)
+    if m_cn:
+        return _safe_replace(now, now.year, int(m_cn.group(1)), int(m_cn.group(2))) or now
+    m_short = SHORT_NUM_DATE_RE.search(text)
+    if m_short:
+        return _safe_replace(now, now.year, int(m_short.group(1)), int(m_short.group(2))) or now
+    if "前天" in text:
+        return now - timedelta(days=2)
+    if "昨天" in text:
+        return now - timedelta(days=1)
+    return now
+
+
+def _apply_discount(text: str, amount: float | None) -> tuple[float | None, str | None]:
+    """主价格 + 优惠词时算实付；拿不准就不动金额，绝不静默记错。
+
+    返回 (处理后的金额, 审计备注)。保守规则：
+    - 没有主金额（满减无实付 / 多笔歧义）→ 原样返回，由 missing_fields 走人工确认
+    - 句中已有"实付/券后/到手价/优惠后/折后" → 选中的金额本身就是实付，不做减法
+    - 优惠数字必须唯一：0 个不减，多于 1 个不猜
+    - 优惠额 ≥ 主价格导致实付 ≤ 0 → 返回 None，交人工确认
+    """
+    if amount is None:
+        return None, None
+    if any(cue in text for cue in PAID_AMOUNT_CUES):
+        return amount, None
+    hits = list(DISCOUNT_RE.finditer(text))
+    if len(hits) != 1:
+        return amount, None
+    discount = round(float(hits[0].group(1)), 2)
+    if discount <= 0 or discount >= amount:
+        return None, None
+    net = round(amount - discount, 2)
+    return net, f"{hits[0].group(0)}（原价{amount:g}，实付{net:g}）"
+
+
 def parse_record(text: str) -> dict:
     """离线版 parse_record。返回结构和 B 的正式版完全一致。
 
     金额策略：
         1. 先屏蔽日期、时间、订单/电话/房间号、楼层/线路/数量等非金额数字
         2. 从剩余候选里选“实际支付”：只有一个候选就用；多个候选优先“实付/花了/充值”等线索
-        3. "主价格 + 优惠"取主价格（奶茶15，用券减3 -> 15）；原价/满减/券面额排除掉
+        3. "主价格 + 优惠"算实付（奶茶15，用券减3 -> 12），备注留痕；
+           满减无实付、优惠额 ≥ 主价格等拿不准的情况置 None，交页面人工确认
         4. 多个等分候选分不清主金额 -> amount=None，missing_fields 加 "amount"（交给页面人工确认）
     方向：
         工资/收入/报销/退款/奖金/利息/分红/稿费/兼职/外快/返现/中奖/补贴/加班费/压岁钱/收到红包
         必须紧贴选中的金额才判 income；其余默认 expense；支出词紧贴金额时优先 expense
     类别：CATEGORY_KEYWORDS 扫关键词，没中就 DEFAULT_CATEGORY
-    时间：绝对日期（11月20号，年份取今年）> 前天 > 昨天 > 今天
+    时间：完整数字日期（2026-11-25，年份以用户写的为准）> 中文月日（11月20号，年份取今年）
+          > 短数字日期（11-25，年份取今年）> 前天 > 昨天 > 今天；非法日期回退今天
     置信度：金额 +（类别或收入方向）命中 = 0.9，否则 0.5
     """
     # ① 抓金额：先屏蔽非金额数字，再从候选里选实际支付；同时保留位置供方向判断
     amount, amount_start, amount_end = _pick_amount(text)
+    # ①-b 主价格+优惠：唯一优惠数字时减成实付；拿不准（满减无实付/优惠≥主价）置 None 走人工确认
+    amount, discount_note = _apply_discount(text, amount)
 
     # ② 定方向：收入词必须紧贴选中的金额，避免“退款失败，午饭25”被误判
     direction, direction_hit = _detect_direction(text, amount, amount_start, amount_end)
@@ -301,20 +369,9 @@ def parse_record(text: str) -> dict:
             hit_keyword = True
             break
 
-    # ④ 定时间：绝对日期（11月20号）> 前天 > 昨天 > 今天
+    # ④ 定时间：完整数字日期 > 中文月日 > 短数字日期 > 前天 > 昨天 > 今天
     now = datetime.now()
-    m_date = CN_DATE_RE.search(text)
-    if m_date:
-        try:
-            day = now.replace(month=int(m_date.group(1)), day=int(m_date.group(2)))
-        except ValueError:
-            day = now  # 非法日期（如2月30号）回退今天
-    elif "前天" in text:
-        day = now - timedelta(days=2)
-    elif "昨天" in text:
-        day = now - timedelta(days=1)
-    else:
-        day = now
+    day = _resolve_date(text, now)
 
     # ⑤ 缺金额就记下来
     missing = []
@@ -331,7 +388,7 @@ def parse_record(text: str) -> dict:
         "category": category,
         "subcategory": None,
         "merchant": None,
-        "note": None,
+        "note": discount_note,
         "occurred_at": day.strftime("%Y-%m-%d 00:00:00"),
         "confidence": confidence,
         "missing_fields": missing,

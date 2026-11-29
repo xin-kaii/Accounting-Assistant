@@ -13,9 +13,16 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 import pytest
 
 from app.llm.mock_llm import parse_record
+
+_TODAY = datetime.now()
+_THIS_YEAR = _TODAY.strftime("%Y")
+_TODAY_STR = _TODAY.strftime("%Y-%m-%d")
+_YESTERDAY_STR = (_TODAY - timedelta(days=1)).strftime("%Y-%m-%d")
 
 # 返回结构必须齐全的 9 个字段（和 B 的 parse_record、C 的 extract_receipt 对齐）
 FIELDS = (
@@ -64,6 +71,8 @@ AMOUNT_CASES = [
     ("原价100，打折后80", 80.0, "原价不能当实付"),
     ("满100减20，实付80", 80.0, "满减条件不能当实付"),
     ("满100减20", None, "没有实付就返回 None"),
+    ("奶茶15，用券减3", 12.0, "主价格+优惠要减成实付"),
+    ("午饭25，省了5块", 20.0, "省了多少钱也要从主价格里减"),
     ("25元打车，给3元小费", 25.0, "主价格优先：小费另计不整句放弃"),
     ("午饭25，打车30", None, "一条消息多笔返回 None"),
     ("午饭25，打车30，一共55", 55.0, "有“一共”就取总额"),
@@ -127,3 +136,50 @@ def test_missing_amount_recorded():
     record = parse_record("星巴克三十多")
     assert record["amount"] is None
     assert "amount" in record["missing_fields"]
+
+
+# 日期解析：(输入, 期望 occurred_at 的日期部分, 期望金额, 说明)
+DATE_CASES = [
+    ("2026-11-25 午饭25", "2026-11-25", 25.0, "完整数字日期（横杠）"),
+    ("2026/11/25 午饭25", "2026-11-25", 25.0, "完整数字日期（斜杠）"),
+    ("2026.11.25 午饭25", "2026-11-25", 25.0, "完整数字日期（点号）"),
+    ("11-25 午饭25", f"{_THIS_YEAR}-11-25", 25.0, "短数字日期，年份取今年"),
+    ("11/25 午饭25", f"{_THIS_YEAR}-11-25", 25.0, "短数字日期（斜杠）"),
+    ("11月20号充话费50", f"{_THIS_YEAR}-11-20", 50.0, "中文日期回归保护"),
+    ("2026-11-25 12:30 午饭25", "2026-11-25", 25.0, "带时间的数字日期，金额不被误抓"),
+    ("2026-13-40 午饭25", _TODAY_STR, 25.0, "非法数字日期回退今天"),
+    ("昨天打车32", _YESTERDAY_STR, 32.0, "相对日期回归保护"),
+    ("电话138-0013-8000，话费50", _TODAY_STR, 50.0, "带横线手机号不能误判成日期"),
+]
+
+
+@pytest.mark.parametrize("text,expected_date,expected_amount,note", DATE_CASES)
+def test_date_parsing(text, expected_date, expected_amount, note):
+    record = parse_record(text)
+    assert record["occurred_at"].startswith(expected_date + " "), (
+        f"{note}：期望日期 {expected_date}，实际 {record['occurred_at']}"
+    )
+    assert record["amount"] == expected_amount, f"{note}：金额期望 {expected_amount}，实际 {record['amount']}"
+
+
+# 优惠处理：(输入, 期望金额, 期望 note 是否留痕, 是否进 missing_fields)
+DISCOUNT_CASES = [
+    ("奶茶15，用券减3", 12.0, True, False, "用券减3：15-3=12 并留痕"),
+    ("午饭25，省了5块", 20.0, True, False, "省了5块：25-5=20"),
+    ("满100减20", None, False, True, "只有满减门槛没有实付：None 走人工确认"),
+    ("满100减20，实付80", 80.0, False, False, "有实付线索：以实付为准不做减法"),
+    ("3元优惠券后实付25元", 25.0, False, False, "券面额+实付回归保护"),
+    ("25元打车，给3元小费", 25.0, False, False, "小费不是优惠，不减"),
+    ("原价100，打折后80", 80.0, False, False, "打折后金额就是实付"),
+    ("午饭10，立减10", None, False, True, "实付<=0 不猜，置 None 走人工确认"),
+]
+
+
+@pytest.mark.parametrize("text,expected_amount,expect_note,expect_missing,note", DISCOUNT_CASES)
+def test_discount_handling(text, expected_amount, expect_note, expect_missing, note):
+    record = parse_record(text)
+    assert record["amount"] == expected_amount, f"{note}：期望 {expected_amount}，实际 {record['amount']}"
+    if expect_note:
+        assert record["note"], f"{note}：优惠应在 note 留痕"
+    if expect_missing:
+        assert "amount" in record["missing_fields"], f"{note}：应进 missing_fields 提示人工确认"

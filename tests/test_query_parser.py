@@ -14,6 +14,7 @@ import pytest
 
 from app import config
 from app.llm import client, query_parser
+from app.services.ledger import add_transaction
 
 
 @pytest.fixture(autouse=True)
@@ -217,3 +218,94 @@ def test_real_path_llm_error_falls_back_to_mock(monkeypatch):
     q = query_parser.parse_query("吃饭花了多少")
     assert q["metric"] == "sum"
     assert q["category"] == "餐饮"
+
+
+# ---------- answer_query：数字必须来自真实 SQL，不允许模型生成 ----------
+
+def _expense(date_str: str, amount: float, category: str, merchant: str | None = None) -> None:
+    """在临时库里造一笔支出，日期给 'YYYY-MM-DD'，时间固定中午。"""
+    add_transaction(
+        {
+            "occurred_at": f"{date_str} 12:00:00",
+            "amount": amount,
+            "direction": "expense",
+            "category": category,
+            "merchant": merchant,
+        }
+    )
+
+
+def _this_month(day: int) -> str:
+    today = _today()
+    return today.replace(day=min(day, today.day)).strftime("%Y-%m-%d")
+
+
+def _last_month(day: int) -> str:
+    first_this = _today().replace(day=1)
+    last_prev = first_this - timedelta(days=1)
+    return last_prev.replace(day=min(day, last_prev.day)).strftime("%Y-%m-%d")
+
+
+def test_answer_sum_真实数字加明细(db):
+    _expense(_this_month(5), 25.0, "餐饮", "沙县小吃")
+    _expense(_this_month(10), 15.0, "餐饮", "奶茶店")
+
+    answer = query_parser.answer_query("吃饭花了多少")
+
+    # 40.0 是 SQL 聚合出来的（25+15），断言回复里的数字与库里完全一致
+    assert "¥40" in answer
+    assert "2 笔" in answer
+    assert "沙县小吃" in answer and "奶茶店" in answer
+
+
+def test_answer_sum_空数据给诚实回复(db):
+    answer = query_parser.answer_query("上个月吃饭花了多少")
+    assert "没有查到" in answer and "餐饮" in answer
+
+
+def test_answer_count_笔数来自统计(db):
+    _expense(_this_month(5), 25.0, "餐饮")
+    _expense(_this_month(6), 30.0, "交通")
+    _expense(_this_month(7), 200.0, "购物")
+
+    answer = query_parser.answer_query("这个月记了几笔")
+
+    assert "3 笔" in answer and "¥255" in answer
+
+
+def test_answer_rank_最高类别和占比(db):
+    _expense(_this_month(5), 200.0, "餐饮")
+    _expense(_this_month(6), 200.0, "餐饮")
+    _expense(_this_month(7), 600.0, "交通")
+
+    answer = query_parser.answer_query("这个月哪类花得最多")
+
+    assert "交通" in answer and "¥600" in answer and "60%" in answer
+
+
+def test_answer_compare_两月差额(db):
+    _expense(_last_month(10), 100.0, "餐饮")
+    _expense(_this_month(8), 150.0, "餐饮")
+
+    answer = query_parser.answer_query("这个月比上个月花得多吗")
+
+    assert "¥100" in answer and "¥150" in answer and "多花了 ¥50" in answer
+
+
+def test_answer_income_明确拒答不瞎编(db):
+    answer = query_parser.answer_query("这个月工资收入多少")
+    assert answer == query_parser.INCOME_UNSUPPORTED_MSG
+
+
+def test_answer_听不懂抛_valueerror(db):
+    with pytest.raises(ValueError):
+        query_parser.answer_query("你好呀")
+
+
+def test_answer_stats未合入时兜底不崩(db, monkeypatch):
+    def _boom(*args, **kwargs):
+        raise NotImplementedError
+
+    monkeypatch.setattr(query_parser.stats, "get_stats", _boom)
+    answer = query_parser.answer_query("吃饭花了多少")
+    assert answer == query_parser.STATS_NOT_READY_MSG
