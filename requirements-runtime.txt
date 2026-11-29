@@ -1,0 +1,23 @@
+# 容器运行时依赖（Docker 专用精简版）
+#
+# 为什么单独一份：镜像里只跑 Streamlit 五个页面，用不到接口和测试的包。
+#   - fastapi / uvicorn     —— API 是本地加分项（宿主机 uvicorn 跑），刻意不进容器
+#   - pytest / httpx        —— 测试在本地跑
+# 想清楚一件事再改这个文件：**加依赖先加 requirements.txt，再抄到这里**，
+# 两个文件 diff 一次就知道容器比本地少了什么。
+# 本地开发装全量：pip install -r requirements.txt
+
+# ---------- 界面 ----------
+streamlit==1.67.0
+
+# ⚠️ altair 必须 <6（原因见 requirements.txt 同款注释）
+altair>=5.0,<6
+
+plotly==7.1.0
+
+# ---------- 数据 ----------
+pandas==3.1.1
+
+# ---------- 大模型（记账解析 / 查账 / 小票识别都走它）----------
+openai==3.57.0
+python-dotenv==1.2.4
