@@ -127,11 +127,18 @@ python scripts/check_models.py samples/receipts/sample_01_shaxian.png
 
 不通过时它会告诉你原因（Key 错 / 模型名错 / 额度不足）。
 
-### 4. 初始化数据库 + 示例数据
+### 4. 数据库：无需手动初始化
+
+首次启动应用时会**自动建表**（`app/ui/main.py` 启动时检测，建表语句全是 `IF NOT EXISTS`，重复执行安全），这步不用手动做。
+
+```bash
+python scripts/generate_sample_data.py --import   # 可选：灌入示例数据（重复执行不会灌重）
+```
+
+只有在**重置数据库**时才需要手动执行：
 
 ```bash
 python -c "from app.db.conn import init_db; init_db()"
-python scripts/generate_sample_data.py --import   # 生成 CSV 并灌入数据库（重复执行不会灌重）
 ```
 
 ### 5. 启动
