@@ -43,6 +43,12 @@ USE_MOCK_LLM = _env("USE_MOCK_LLM", "false").lower() in ("1", "true", "yes")
 _PLACEHOLDER_MARKERS = ("你的", "填", "your", "xxx", "placeholder", "todo")
 
 
+# 真实 Key 的长度下限：DeepSeek 是 sk- + 32 位，智谱是 id.secret（40 位以上）。
+# 设这个下限是为了挡住"把 Key 改成几个字符试降级"或复制时只粘了一半的情况——
+# 这种假 Key 会被判为"已配置"，程序拿着它去调接口，报 401 而不是走离线模式。
+_MIN_KEY_LEN = 16
+
+
 def _is_placeholder(value: str) -> bool:
     v = (value or "").strip().lower()
     if not v:
@@ -51,8 +57,11 @@ def _is_placeholder(value: str) -> bool:
 
 
 def _configured(value: str) -> bool:
-    """有值且不是占位符，才算真的配好了。"""
-    return bool(value) and not _is_placeholder(value)
+    """有值、长度像真的、且不是占位符，才算配好了。"""
+    v = (value or "").strip()
+    if len(v) < _MIN_KEY_LEN:
+        return False
+    return not _is_placeholder(v)
 
 
 def llm_ready() -> bool:
