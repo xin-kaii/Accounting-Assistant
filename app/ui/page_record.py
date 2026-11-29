@@ -210,7 +210,11 @@ def _normalize(raw: dict, text: str) -> dict:
     if direction not in DIRECTIONS:
         direction = DIRECTION_EXPENSE
 
-    missing = [str(x) for x in (raw.get("missing_fields") or []) if str(x)]
+    # 只保留卡片上真实可改的字段（B 的解析器也可能返回 paid/total 之类内部字段）
+    missing = [
+        str(x) for x in (raw.get("missing_fields") or [])
+        if str(x) in _MISSING_HINTS
+    ]
     if amount is None and "amount" not in missing:
         missing.append("amount")
     if amount is not None and "amount" in missing:
