@@ -121,11 +121,18 @@ python scripts/check_models.py
 
 输出里 `text : OK` 和 `vision : OK` 才算配好。不通过时它会告诉你原因（Key 错 / 模型名错 / 额度不足）。
 
-### 4. 初始化数据库 + 示例数据
+### 4. 数据库：无需手动初始化
+
+首次启动应用时会**自动建表**（`app/ui/main.py` 里做了首次启动检测），这步不用手动做。
+
+```bash
+python scripts/generate_sample_data.py   # 可选：灌入示例数据（C 维护）
+```
+
+想手动建库 / 重置数据库时才需要：
 
 ```bash
 python -c "from app.db.conn import init_db; init_db()"
-python scripts/generate_sample_data.py
 ```
 
 ### 5. 启动
