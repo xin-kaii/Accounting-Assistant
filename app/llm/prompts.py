@@ -16,6 +16,10 @@ from app.constants import CATEGORIES
 # 日期基准：prompt 必须显式告诉模型"今天是几号"，否则它会拿例子里的日期当今天
 _TODAY = datetime.now()
 _YESTERDAY = _TODAY - timedelta(days=1)
+# 查账 prompt 用：上月/本月边界（例子日期必须动态，写死会把模型带偏——P0-2 同款问题）
+_FIRST_THIS_MONTH = _TODAY.replace(day=1)
+_LAST_PREV_MONTH = _FIRST_THIS_MONTH - timedelta(days=1)
+_FIRST_PREV_MONTH = _LAST_PREV_MONTH.replace(day=1)
 
 # ============================================================
 # 1. 记账解析：一句话 -> 一笔账
@@ -43,6 +47,7 @@ SYSTEM_PARSE_RECORD = f"""你是一个中文记账助手。用户会说一句话
 - 用户说"今天"或没提时间 → 用今天的日期
 - "昨天" → 今天减 1 天；"前天" → 今天减 2 天
 - 只给了月日没给年 → 用今年的日期，年份是当前年份
+- 用户写 2026-11-25 / 2026/11/25 / 2026.11.25 这类完整数字日期时直接采用，年份以用户输入为准，不要改成今年
 - 时间是"中午/晚上"这类模糊说法时，取用餐时段（12:00 / 19:00）
 
 【例子】
@@ -57,6 +62,8 @@ SYSTEM_PARSE_RECORD = f"""你是一个中文记账助手。用户会说一句话
 
 【注意】
 - 金额没有明确数字时，宁可填 null 放进 missing_fields，也不要猜一个数
+- "用券减3 / 省了5块"这类主价格+优惠：amount 填实付（主价格减去优惠），并在 note 写明优惠；
+  只有"满100减20"这类门槛、没有给出实付金额时，amount 填 null 放进 missing_fields，不要拿门槛价当消费
 """
 
 # ============================================================
@@ -82,7 +89,7 @@ SYSTEM_PARSE_QUERY = f"""你是一个查账意图解析器。用户会问一句�
 - 问笔数 → "count"      例："这周记了几笔"
 - 问对比 → "compare"    例："这个月比上个月多花了吗"
 
-【时间怎么算】用今天日期 {__import__("datetime").datetime.now():%Y-%m-%d} 作为基准：
+【时间怎么算】用今天日期 {_TODAY:%Y-%m-%d} 作为基准：
 - "这个月" → 本月 1 号 到 今天
 - "上个月" → 上月 1 号 到 上月最后一天
 - "今年" → 今年 1 月 1 号 到 今天
@@ -94,10 +101,10 @@ SYSTEM_PARSE_QUERY = f"""你是一个查账意图解析器。用户会问一句�
 
 【例子】
 用户：我上个月吃饭花了多少
-输出：{{"metric": "sum", "time_start": "2026-10-01", "time_end": "2026-10-31", "category": "餐饮", "direction": "expense"}}
+输出：{{"metric": "sum", "time_start": "{_FIRST_PREV_MONTH:%Y-%m-%d}", "time_end": "{_LAST_PREV_MONTH:%Y-%m-%d}", "category": "餐饮", "direction": "expense"}}
 
 用户：这个月哪类花得最多
-输出：{{"metric": "rank", "time_start": "2026-11-01", "time_end": "2026-11-20", "category": null, "direction": "expense"}}
+输出：{{"metric": "rank", "time_start": "{_FIRST_THIS_MONTH:%Y-%m-%d}", "time_end": "{_TODAY:%Y-%m-%d}", "category": null, "direction": "expense"}}
 """
 
 # ============================================================

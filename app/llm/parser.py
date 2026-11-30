@@ -8,7 +8,13 @@ from __future__ import annotations
 from datetime import datetime
 
 from app import config
-from app.constants import CATEGORIES, DEFAULT_CATEGORY, DIRECTION_EXPENSE, DIRECTIONS
+from app.constants import (
+    CATEGORIES,
+    DEFAULT_CATEGORY,
+    DIRECTION_EXPENSE,
+    DIRECTION_INCOME,
+    DIRECTIONS,
+)
 from app.llm import client, mock_llm, prompts
 
 
@@ -78,6 +84,59 @@ def _normalize_record(raw: dict) -> dict:
     }
 
 
+def _has_rule_date_cue(text: str) -> bool:
+    """原文里有没有离线规则能 100% 确定的日期线索。
+
+    没有线索时（如"周五聚餐"）不动模型结果，规则只在自己看得懂的句子上发言。
+    """
+    return bool(
+        mock_llm.ISO_DATE_RE.search(text)
+        or mock_llm.CN_DATE_RE.search(text)
+        or mock_llm.SHORT_NUM_DATE_RE.search(text)
+        or "昨天" in text
+        or "前天" in text
+        or "今天" in text
+    )
+
+
+def _apply_rule_guarantees(text: str, record: dict) -> dict:
+    """真模型返回后，用离线规则对"确定性强的字段"做兜底纠偏。
+
+    背景：prompt 写了规则，但模型不保证遵守——实测会把"2026-11-25"漏成今天、
+    把"用券减3"只记原价。这两类场景离线规则可以精确计算，因此规则结论优先；
+    规则看不懂的句子仍保留模型结果，不做覆盖。
+
+    1. 日期：原文出现 ISO/中文月日/短数字/昨天/前天/今天线索 -> 规则重算 occurred_at
+    2. 优惠：恰好一个"减/省/优惠/立减/抵扣"数字且无"实付/券后"等词 -> 按原文重算实付；
+       收入方向不做优惠（"工资减了500"不是打折）；算不出实付就置 None 走人工
+    """
+    # ① 日期纠偏（mock 路径已用同一函数，保证两条链路结论一致）
+    if _has_rule_date_cue(text):
+        day = mock_llm._resolve_date(text, datetime.now())
+        record["occurred_at"] = day.strftime("%Y-%m-%d 00:00:00")
+
+    # ② 优惠实付纠偏：只处理支出、且只有唯一优惠数字的句子
+    discount_hits = list(mock_llm.DISCOUNT_RE.finditer(text))
+    if (
+        record.get("direction") != DIRECTION_INCOME
+        and len(discount_hits) == 1
+        and not any(cue in text for cue in mock_llm.PAID_AMOUNT_CUES)
+    ):
+        base_amount, _, _ = mock_llm._pick_amount(text)
+        net, discount_note = mock_llm._apply_discount(text, base_amount)
+        record["amount"] = net
+        if net is None:
+            if "amount" not in record["missing_fields"]:
+                record["missing_fields"].append("amount")
+        else:
+            record["missing_fields"] = [f for f in record["missing_fields"] if f != "amount"]
+            if discount_note:
+                existing = record.get("note")
+                record["note"] = f"{existing}；{discount_note}" if existing else discount_note
+
+    return record
+
+
 def parse_record(text: str) -> dict:
     """把用户一句话解析成标准账单数据。
 
@@ -105,7 +164,9 @@ def parse_record(text: str) -> dict:
     if config.llm_ready():
         try:
             raw = client.chat_json(prompts.SYSTEM_PARSE_RECORD, text)
-            return _normalize_record(raw)
+            record = _normalize_record(raw)
+            # 模型不保证遵守 prompt：日期/优惠这两类可精确计算的字段由规则强制兜底
+            return _apply_rule_guarantees(text, record)
         except client.LLMError:
             # 真模型不可用（没网/超时/解析失败）就退回离线规则，保证演示不翻车
             return mock_llm.parse_record(text)
