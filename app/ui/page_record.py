@@ -210,7 +210,11 @@ def _normalize(raw: dict, text: str) -> dict:
     if direction not in DIRECTIONS:
         direction = DIRECTION_EXPENSE
 
-    missing = [str(x) for x in (raw.get("missing_fields") or []) if str(x)]
+    # 只保留卡片上真实可改的字段（B 的解析器也可能返回 paid/total 之类内部字段）
+    missing = [
+        str(x) for x in (raw.get("missing_fields") or [])
+        if str(x) in _MISSING_HINTS
+    ]
     if amount is None and "amount" not in missing:
         missing.append("amount")
     if amount is not None and "amount" in missing:
@@ -350,7 +354,7 @@ def _record_from_ocr(result: dict) -> dict:
 # 卡片的控件 key：rec_<draft_id>_<字段名>。
 # 用 draft_id 区分"这一次解析"，换一句话就要换一套 key，否则控件还留着上次的值。
 _CARD_FIELDS = ("amount", "direction", "category", "date", "time",
-                "merchant", "note", "sub", "save", "cancel", "ack")
+                "merchant", "note", "sub", "save", "cancel", "ack", "now")
 
 _EXAMPLES = (
     "午饭 25，和同事 AA",
@@ -422,6 +426,12 @@ def _apply_pending() -> None:
         return
     if pend.get("drop_draft"):
         _drop_draft_state()
+    kid_now = pend.get("set_now")
+    if kid_now:
+        # 控件已经画出来之后不能再改值，所以只在这里（所有控件创建之前）改
+        now = datetime.now()
+        st.session_state[f"rec_{kid_now}_date"] = now.date()
+        st.session_state[f"rec_{kid_now}_time"] = now.time().replace(second=0, microsecond=0)
     if pend.get("clear_upload"):
         # 记完一笔就把已选图片清掉，否则下一笔容易误点同一张
         st.session_state.pop("rec_upload", None)
@@ -483,7 +493,6 @@ def render_confirm_card(record: dict) -> dict | None:
             st.caption("✅ 已用大模型解析")
         else:
             st.caption("解析方式未标记")
-
         elapsed = record.get("_elapsed")
         if isinstance(elapsed, (int, float)):
             st.caption(f"⏱ 本次识别耗时 {elapsed:.1f} 秒（答辩时可以现场报这个数）")
@@ -540,7 +549,12 @@ def render_confirm_card(record: dict) -> dict | None:
                 "我已逐项核对金额、类别、时间、商户", key=key("ack")
             )
 
-        btn_save_col, btn_cancel_col, _ = st.columns([1, 1, 3])
+        btn_now_col, btn_save_col, btn_cancel_col = st.columns([1, 1, 1.6])
+        # OCR 常认出老截图上的日期（比如 2020 年），翻日历要翻好几年；
+        # 一键把日期+时间设成现在，比手动翻快得多。
+        if btn_now_col.button("📅 用今天", width="stretch", key=key("now")):
+            st.session_state["rec_pending"] = {"set_now": kid}
+            st.rerun()
         save = btn_save_col.button(
             "✅ 确认记账", type="primary", width="stretch",
             disabled=(amount <= 0) or (needs_review and not acknowledged),
@@ -705,8 +719,11 @@ def render() -> None:
 
     draft = st.session_state.get("rec_draft")
     if draft is not None:
-        if draft.get("_note"):
-            st.caption(f"⚠️ {draft['_note']}")
+        # 小票识别的来源信息卡片里已经显示（"已用小票识别"），这里不再重复；
+        # 只有兜底解析那种"需要提醒"的说明才前置 ⚠️，正常信息不加图标。
+        if draft.get("_note") and draft.get("_source") != "vision":
+            prefix = "⚠️ " if draft.get("_source") == "fallback" else ""
+            st.caption(prefix + draft["_note"])
 
         edited = render_confirm_card(draft)
         if edited is not None:

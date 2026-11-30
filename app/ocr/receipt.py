@@ -38,6 +38,10 @@ MAX_SIZE_MB = 5
 # 置信度低于这个值，页面必须强制用户人工确认
 LOW_CONFIDENCE = 0.6
 
+# 卡片上真实可改的字段。missing_fields 只允许保留这些：
+# paid / total / raw_text 是内部字段，露给用户会变成"缺少 paid"，没法补。
+_UI_FIELDS = ("amount", "category", "occurred_at", "merchant", "direction")
+
 
 class ReceiptError(ValueError):
     """识别失败（格式不支持、没配 Key、模型没认出是账单……）。
@@ -212,7 +216,13 @@ def _normalize(raw: dict) -> dict:
     confident = isinstance(confidence, (int, float))
     confidence = min(max(float(confidence), 0.0), 1.0) if confident else 0.5
 
-    missing = [str(f) for f in (raw.get("missing_fields") or []) if str(f)]
+    # 只保留"卡片上真实可改"的字段。
+    # 模型会把 paid / total / raw_text 这些内部字段也列进 missing_fields，
+    # 直接显示会变成"缺少「paid」"——用户根本找不到这个格子，还会误触发强制核对。
+    missing = [
+        str(f) for f in (raw.get("missing_fields") or [])
+        if str(f) in _UI_FIELDS
+    ]
     if amount is None and "amount" not in missing:
         missing.append("amount")
     if amount is not None and "amount" in missing:
