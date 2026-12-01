@@ -43,10 +43,15 @@ def _ask(question: str) -> None:
     """跑一轮问答并写进历史。
 
     session_state 里只存问答文本，账单数据一律落库、不进 session_state。
+
+    加 loading 提示的原因：answer_query 走真模型时是 3-7 秒（parse_query 要
+    调一次 chat_json），这段时间 Streamlit 整页静止，用户会以为点击没生效。
     """
     history = st.session_state.setdefault(_HISTORY_KEY, [])
     history.append({"role": "user", "content": question})
-    history.append({"role": "assistant", "content": _reply(question)})
+    with st.spinner("正在查账…（走真模型约 3-7 秒，离线规则基本瞬间）"):
+        reply = _reply(question)
+    history.append({"role": "assistant", "content": reply})
 
 
 def render() -> None:
@@ -71,3 +76,6 @@ def render() -> None:
     question = st.chat_input("例如：上个月吃饭花了多少")
     if question and question.strip():
         _ask(question.strip())
+        # 历史气泡在 _ask 之前就画完了，不 rerun 的话这一轮问答要等下次交互才出现，
+        # 用户看起来就是"点了没反应"。
+        st.rerun()
