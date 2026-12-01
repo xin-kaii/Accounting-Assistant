@@ -107,32 +107,52 @@ def _apply_rule_guarantees(text: str, record: dict) -> dict:
     规则看不懂的句子仍保留模型结果，不做覆盖。
 
     1. 日期：原文出现 ISO/中文月日/短数字/昨天/前天/今天线索 -> 规则重算 occurred_at
-    2. 优惠：恰好一个"减/省/优惠/立减/抵扣"数字且无"实付/券后"等词 -> 按原文重算实付；
-       收入方向不做优惠（"工资减了500"不是打折）；算不出实付就置 None 走人工
+    2. 方向：离线规则明确命中收入词时，把模型误判的支出翻回收入
+       （"工资减了500，发4500"是同一笔工资，不能当打折减法处理）
+    3. 金额（仅支出）：优惠做减法、小费做加法，都按原文精确重算；
+       收入方向不做（"工资减了500"不是打折、"收到小费500"不是加成）；
+       算不出实付就置 None 走人工；原文没有金额线索的普通句子不覆盖模型结果
     """
     # ① 日期纠偏（mock 路径已用同一函数，保证两条链路结论一致）
     if _has_rule_date_cue(text):
         day = mock_llm._resolve_date(text, datetime.now())
         record["occurred_at"] = day.strftime("%Y-%m-%d 00:00:00")
 
-    # ② 优惠实付纠偏：只处理支出、且只有唯一优惠数字的句子
-    discount_hits = list(mock_llm.DISCOUNT_RE.finditer(text))
-    if (
-        record.get("direction") != DIRECTION_INCOME
-        and len(discount_hits) == 1
-        and not any(cue in text for cue in mock_llm.PAID_AMOUNT_CUES)
-    ):
-        base_amount, _, _ = mock_llm._pick_amount(text)
-        net, discount_note = mock_llm._apply_discount(text, base_amount)
-        record["amount"] = net
-        if net is None:
-            if "amount" not in record["missing_fields"]:
-                record["missing_fields"].append("amount")
-        else:
-            record["missing_fields"] = [f for f in record["missing_fields"] if f != "amount"]
-            if discount_note:
-                existing = record.get("note")
-                record["note"] = f"{existing}；{discount_note}" if existing else discount_note
+    # ② 方向兜底：模型把"同一笔收入的调整说明"误判成支出时，规则层翻回收入。
+    #    只在离线规则能明确命中收入词时才发言（hit=True），看不懂的句子保留模型结论。
+    if record.get("direction") != DIRECTION_INCOME:
+        pick_text = mock_llm._mask_tip_fragments(text)
+        base_amount, base_start, base_end = mock_llm._pick_amount(pick_text)
+        rule_direction, income_hit = mock_llm._detect_direction(
+            text, base_amount, base_start, base_end
+        )
+        if income_hit and rule_direction == DIRECTION_INCOME:
+            record["direction"] = DIRECTION_INCOME
+
+    # ③ 金额纠偏（仅支出）：唯一优惠数字（且无"实付/券后"等词）或唯一小费数字时才介入
+    if record.get("direction") != DIRECTION_INCOME:
+        tip, tip_match = mock_llm._find_tip(text)
+        discount_hits = list(mock_llm.DISCOUNT_RE.finditer(text))
+        has_discount_rule = len(discount_hits) == 1 and not any(
+            cue in text for cue in mock_llm.PAID_AMOUNT_CUES
+        )
+        if has_discount_rule or tip_match is not None:
+            # 先屏蔽所有小费片段再选主价格，防止小费数字带单位时被选成主价格
+            pick_text = mock_llm._mask_tip_fragments(text)
+            base_amount, _, _ = mock_llm._pick_amount(pick_text)
+            net, discount_note = mock_llm._apply_discount(text, base_amount)
+            net, tip_note = mock_llm._apply_tip(text, net, tip)
+            amount_notes = [note for note in (discount_note, tip_note) if note]
+            record["amount"] = net
+            if net is None:
+                if "amount" not in record["missing_fields"]:
+                    record["missing_fields"].append("amount")
+            else:
+                record["missing_fields"] = [f for f in record["missing_fields"] if f != "amount"]
+                if amount_notes:
+                    merged = "；".join(amount_notes)
+                    existing = record.get("note")
+                    record["note"] = f"{existing}；{merged}" if existing else merged
 
     return record
 

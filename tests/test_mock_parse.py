@@ -73,7 +73,7 @@ AMOUNT_CASES = [
     ("满100减20", None, "没有实付就返回 None"),
     ("奶茶15，用券减3", 12.0, "主价格+优惠要减成实付"),
     ("午饭25，省了5块", 20.0, "省了多少钱也要从主价格里减"),
-    ("25元打车，给3元小费", 25.0, "主价格优先：小费另计不整句放弃"),
+    ("25元打车，给3元小费", 28.0, "小费是加成：25+3=28，不能静默少记"),
     ("午饭25，打车30", None, "一条消息多笔返回 None"),
     ("午饭25，打车30，一共55", 55.0, "有“一共”就取总额"),
     ("星巴克三十多", None, "中文模糊金额不猜"),
@@ -96,7 +96,25 @@ DIRECTION_CASES = [
     ("报销流程说明，午饭25", 25.0, "expense", "报销流程不是一笔收入"),
     ("收到红包200，买咖啡25", 25.0, "expense", "方向跟着选中的金额，不跟全句关键词"),
     ("工资5000，买咖啡25", 25.0, "expense", "有工资也有支出，选中的是咖啡"),
+    ("工资减了500，发4500", 4500.0, "income", "工资少发是同一笔收入的调整，不是打折支出"),
+    ("工资减了500发4500", 4500.0, "income", "没有逗号分隔时，修饰数字+收入词同样认收入"),
 ]
+
+
+def test_salary_deduction_is_income_not_discount():
+    """「工资减了500，发4500」：实发 4500 一分不能减，也不能留优惠备注。"""
+    record = parse_record("工资减了500，发4500")
+    assert record["direction"] == "income"
+    assert record["amount"] == 4500.0
+    assert not (record["note"] and "减" in record["note"]), "收入调整不能写成优惠减法备注"
+    assert record["missing_fields"] == []
+
+
+def test_modifier_amount_without_income_keyword_stays_expense():
+    """守卫：同样是『主金额+修饰数字』，没有收入词时仍是支出，优惠减法照做。"""
+    record = parse_record("午饭25，省了5块")
+    assert record["direction"] == "expense"
+    assert record["amount"] == 20.0
 
 
 @pytest.mark.parametrize("text,expected_amount,expected_category,note", BASIC_CASES)
@@ -169,7 +187,7 @@ DISCOUNT_CASES = [
     ("满100减20", None, False, True, "只有满减门槛没有实付：None 走人工确认"),
     ("满100减20，实付80", 80.0, False, False, "有实付线索：以实付为准不做减法"),
     ("3元优惠券后实付25元", 25.0, False, False, "券面额+实付回归保护"),
-    ("25元打车，给3元小费", 25.0, False, False, "小费不是优惠，不减"),
+    ("25元打车，给3元小费", 28.0, True, False, "小费是加成：25+3=28 并留痕"),
     ("原价100，打折后80", 80.0, False, False, "打折后金额就是实付"),
     ("午饭10，立减10", None, False, True, "实付<=0 不猜，置 None 走人工确认"),
 ]
@@ -183,3 +201,55 @@ def test_discount_handling(text, expected_amount, expect_note, expect_missing, n
         assert record["note"], f"{note}：优惠应在 note 留痕"
     if expect_missing:
         assert "amount" in record["missing_fields"], f"{note}：应进 missing_fields 提示人工确认"
+
+
+# 小费/加成处理：(输入, 期望金额, 说明)。优惠是减法、小费是加法，两个方向都不能静默记错
+TIP_CASES = [
+    ("25元打车，给3元小费", 28.0, "『给N元小费』后置写法：25+3"),
+    ("打车25，小费3元", 28.0, "『小费N元』前置写法：25+3"),
+    ("25元打车，给3块钱小费", 28.0, "块钱单位也要认"),
+    ("酒店房费300，给20元小费", 320.0, "大额主价+小费：300+20"),
+]
+
+
+@pytest.mark.parametrize("text,expected_amount,note", TIP_CASES)
+def test_tip_handling(text, expected_amount, note):
+    record = parse_record(text)
+    assert record["amount"] == expected_amount, f"{note}：期望 {expected_amount}，实际 {record['amount']}"
+    assert record["note"] and "小费" in record["note"], f"{note}：小费必须在 note 留痕"
+    assert "amount" not in record["missing_fields"]
+
+
+def test_tip_and_discount_chain():
+    """优惠与小费同时出现：先减后加，备注两段都留痕。"""
+    record = parse_record("奶茶15，用券减3，给2元小费")
+    assert record["amount"] == 14.0  # 15 - 3 + 2
+    assert record["note"] and "减3" in record["note"] and "小费" in record["note"]
+
+
+# 小费歧义边界：拿不准就只记主价格，绝不能静默记错
+TIP_EDGE_CASES = [
+    ("打车25，小费3元，又给2元小费", 25.0, "两处小费不猜加成，主价格 25 不能被小费数字顶替"),
+    ("房费200，小费10%", 200.0, "百分比小费不支持：不能把 10% 当成 10 元加成"),
+    ("房费100，小费10%", 100.0, "百分比数值巧合等于金额时也不许加成"),
+]
+
+
+@pytest.mark.parametrize("text,expected_amount,note", TIP_EDGE_CASES)
+def test_tip_ambiguous_not_silently_wrong(text, expected_amount, note):
+    record = parse_record(text)
+    assert record["amount"] == expected_amount, f"{note}：期望 {expected_amount}，实际 {record['amount']}"
+    assert not (record["note"] and "小费" in record["note"]), "未采用的小费线索不能写进备注伪造留痕"
+
+
+def test_income_direction_skips_tip_and_discount():
+    """收入方向不做优惠减法/小费加法，与 parser 规则兜底层口径一致。"""
+    tip_income = parse_record("兼职工资500，小费200")
+    assert tip_income["direction"] == "income"
+    assert tip_income["amount"] == 500.0, "收入里的小费不能加成"
+    assert not (tip_income["note"] and "小费" in tip_income["note"])
+
+    refund = parse_record("退款100，减了10块手续费")
+    assert refund["direction"] == "income"
+    assert refund["amount"] == 100.0, "收入里的『减』不是打折，不能做减法"
+    assert not (refund["note"] and "减" in (refund["note"] or ""))

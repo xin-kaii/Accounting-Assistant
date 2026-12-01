@@ -23,6 +23,8 @@
   11-25 / 11/25（年份取今年）都会写入 occurred_at；2月30号等非法日期回退今天
 - 优惠：「用券减3 / 省了5块」会按 主价格−优惠 记实付并在 note 留痕；
   只有满减门槛没有实付、或优惠额 ≥ 主价格时置 None 走人工确认，不静默记错
+- 小费：「给3元小费 / 小费3元」按 主价格+小费 记实付并留痕（仅支出方向）；
+  百分比小费、一句两处小费不猜加成，只保住主价格交人工确认，不静默记错
 """
 
 from __future__ import annotations
@@ -120,6 +122,32 @@ SHORT_NUM_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})[-/](\d{1,2})(?!\d)")
 DISCOUNT_RE = re.compile(r"(?:减|省|优惠|立减|抵扣)[了掉]?\s*(\d+(?:\.\d+)?)\s*(?:元|块)?")
 # 句中出现这些词说明选中的金额本身就是实付，不再做减法
 PAID_AMOUNT_CUES = ("实付", "券后", "到手价", "优惠后", "折后")
+# 小费（加成方向）："3元小费 / 3块钱小费 / 给3元小费"或"小费3元"，数字是加在主价格上的。
+# (?!\s*%) 排除百分比写法（"小费10%"）：百分比怎么算取决于场景，规则不猜，只保留主价格。
+TIP_RE = re.compile(
+    r"(?:(\d+(?:\.\d+)?)(?![\d.])(?!\s*%)\s*(?:元|块钱|块)?\s*小费)"
+    r"|(?:小费\s*(\d+(?:\.\d+)?)(?![\d.])(?!\s*%)\s*(?:元|块)?)"
+)
+
+# 查账意图的唯一口径：离线 parse_query 与 query_parser 真模型事后校验共用，
+# 保证同一句话配不配 Key 结论一致（修复前模型路径词表是离线子集，会误拒正常问法）。
+# 精度处理：「比」用否定前瞻排除 比如/比赛/比例 等非对比词；
+# 「花了」要求后面紧跟数字/多少/几/钱，排除「花了好大力气」；
+# 不收「合计」：口语「合计着」是盘算不是求和（离线 metric 词表本来也没有）。
+QUERY_INTENT_RE = re.compile(
+    r"多少|几笔|多少笔|笔数|几次|记了"
+    r"|哪类|哪一类|哪些|最多|最少|排行|大头|占比|top"
+    r"|支出|消费|用了|买了|平均"
+    r"|对比|比较|相比|环比|同比|多花了|少花了|多还是少"
+    r"|比(?!如|赛|喻|分|拼|例|起|重|肩|划)"
+    r"|花了\s*(?:\d|多少|几|钱)"
+)
+QUERY_INTENT_REJECT_MSG = "没听懂这个问题，试试『上个月吃饭花了多少』"
+
+
+def has_query_intent(text: str) -> bool:
+    """原文里有没有查账意图；离线/真模型两条路径共用这一个判断。"""
+    return bool(QUERY_INTENT_RE.search(text))
 
 
 def _mask_non_amounts(text: str) -> str:
@@ -137,14 +165,12 @@ def _mask_non_amounts(text: str) -> str:
     return masked
 
 
-def _pick_amount(text: str) -> tuple[float | None, int, int]:
-    """从一句话里选一个金额；返回 (金额, 起始位置, 结束位置)。
+def _amount_candidates(amount_text: str) -> list[dict]:
+    """把屏蔽后的文本切成金额候选并按前后线索打分（不做最终选择）。
 
-"主价格 + 优惠"会取主价格（奶茶15，用券减3 -> 15），不整句放弃；
-    坏金额仍返回 (None, -1, -1)：原价50 / 优惠20 / 满100 / 减20 / 3元券（券面额）。
-    多个等分候选分不清哪个是主金额时也返回 (None, -1, -1)。
+    候选的 neg_before/coupon_face 标记"坏金额"（优惠/满减/券面/小费等修饰数字）：
+    _pick_amount 用它选主价格，_detect_direction 用它判断句中是否还藏着另一笔独立交易。
     """
-    amount_text = _mask_non_amounts(text)
     candidates: list[dict] = []
     ignore_until = -1
     for m in AMOUNT_CANDIDATE_RE.finditer(amount_text):
@@ -185,6 +211,17 @@ def _pick_amount(text: str) -> tuple[float | None, int, int]:
             "start": m.start(), "end": m.end(),
         })
 
+    return candidates
+
+
+def _pick_amount(text: str) -> tuple[float | None, int, int]:
+    """从一句话里选一个金额；返回 (金额, 起始位置, 结束位置)。
+
+"主价格 + 优惠"会取主价格（奶茶15，用券减3 -> 15），不整句放弃；
+    坏金额仍返回 (None, -1, -1)：原价50 / 优惠20 / 满100 / 减20 / 3元券（券面额）。
+    多个等分候选分不清哪个是主金额时也返回 (None, -1, -1)。
+    """
+    candidates = _amount_candidates(_mask_non_amounts(text))
     if not candidates:
         return None, -1, -1
     # 先排除"坏金额"：修饰词在金额前（原价50/优惠20/满100/减20）或券面额（3元券）
@@ -251,6 +288,25 @@ def _has_income_near_amount(text: str, amount_start: int, amount_end: int) -> bo
     )
 
 
+def _other_amounts_are_all_modifiers(
+    masked_text: str, selected_start: int, selected_end: int
+) -> bool:
+    """选中金额之外的数字是否全是"修饰数字"，且至少存在一个。
+
+    用来区分三类"收入词离选中金额远"的句子：
+    - "工资减了500，发4500"：另一个数字 500 带减/省/券等修饰，是同一笔钱的调整说明 -> True
+    - "工资条打印，午饭25"：句中再无其他数字，工资说的是工资条不是这笔账 -> False
+    - "工资5000，买咖啡25"：5000 是独立可用金额，说明这是两笔交易 -> False
+    """
+    others = [
+        c for c in _amount_candidates(masked_text)
+        if not (c["start"] == selected_start and c["end"] == selected_end)
+    ]
+    if not others:
+        return False
+    return all(c["neg_before"] or c["coupon_face"] for c in others)
+
+
 def _has_expense_near_amount(text: str, amount_start: int, amount_end: int) -> bool:
     """支出词紧贴金额时优先判支出，处理“收到红包200，买咖啡25”。"""
     for cue in EXPENSE_NEAR_CUES:
@@ -268,6 +324,10 @@ def _detect_direction(text: str, amount: float | None, amount_start: int, amount
     原则：方向跟着“选中的金额”走，不跟全句关键词走。
     - 收入词必须紧贴选中的金额（±4 字），否则不认
     - 支出词紧贴金额（±3 字）时优先判支出
+    - 例外（同一笔交易的跨分句说明）：收入词虽远，但句中其他数字全是
+      减/省/券等修饰数字、且选中金额旁没有支出词时，仍判收入
+      （"工资减了500，发4500"是一笔工资，不是打折；"工资条打印，午饭25"
+      没有其他数字、"工资5000，买咖啡25"有独立金额，都不满足例外）
     - 没命中收入词就按默认支出
     """
     direction_text = _mask_non_amounts(text)
@@ -275,6 +335,12 @@ def _detect_direction(text: str, amount: float | None, amount_start: int, amount
         income_near = _has_income_near_amount(direction_text, amount_start, amount_end)
         expense_near = _has_expense_near_amount(direction_text, amount_start, amount_end)
         if income_near and not expense_near:
+            return DIRECTION_INCOME, True
+        if (
+            not expense_near
+            and _other_amounts_are_all_modifiers(direction_text, amount_start, amount_end)
+            and _has_income_keyword(direction_text)
+        ):
             return DIRECTION_INCOME, True
         return DIRECTION_EXPENSE, False
     # 金额没选出来（多笔/歧义）时，只能看全句有没有明确收入词
@@ -335,6 +401,43 @@ def _apply_discount(text: str, amount: float | None) -> tuple[float | None, str 
     return net, f"{hits[0].group(0)}（原价{amount:g}，实付{net:g}）"
 
 
+def _find_tip(text: str) -> tuple[float | None, re.Match | None]:
+    """找出句中唯一的小费数字；没有或多于一处时返回 (None, None)，不猜。"""
+    hits = list(TIP_RE.finditer(text))
+    if len(hits) != 1:
+        return None, None
+    num = next((g for g in hits[0].groups() if g), None)
+    if num is None:
+        return None, None
+    return round(float(num), 2), hits[0]
+
+
+def _mask_tip_fragments(text: str) -> str:
+    """把句中**所有**小费片段等长替换成空格（无论有几处）。
+
+    小费数字永远不参与主价格竞争：唯一一处时屏蔽是为防止带单位小费抢主价格，
+    多于一处时同样屏蔽，否则「打车25，小费3元，又给2元小费」会错选 2 元当主价格。
+    替换保持等长，原文位置信息不偏移。
+    """
+    masked = text
+    for m in TIP_RE.finditer(text):
+        masked = masked[: m.start()] + " " * (m.end() - m.start()) + masked[m.end():]
+    return masked
+
+
+def _apply_tip(
+    text: str, amount: float | None, tip: float | None
+) -> tuple[float | None, str | None]:
+    """主价格 + 小费时算实付（加成方向，和优惠的减法对称）。
+
+    没有主金额或没有小费线索时原样返回；小费必须为正数。
+    """
+    if amount is None or tip is None or tip <= 0:
+        return amount, None
+    net = round(amount + tip, 2)
+    return net, f"含小费{tip:g}元（{amount:g}+{tip:g}={net:g}）"
+
+
 def parse_record(text: str) -> dict:
     """离线版 parse_record。返回结构和 B 的正式版完全一致。
 
@@ -342,6 +445,7 @@ def parse_record(text: str) -> dict:
         1. 先屏蔽日期、时间、订单/电话/房间号、楼层/线路/数量等非金额数字
         2. 从剩余候选里选“实际支付”：只有一个候选就用；多个候选优先“实付/花了/充值”等线索
         3. "主价格 + 优惠"算实付（奶茶15，用券减3 -> 12），备注留痕；
+           "主价格 + 小费"加成实付（25元打车，给3元小费 -> 28），同样留痕；
            满减无实付、优惠额 ≥ 主价格等拿不准的情况置 None，交页面人工确认
         4. 多个等分候选分不清主金额 -> amount=None，missing_fields 加 "amount"（交给页面人工确认）
     方向：
@@ -352,15 +456,28 @@ def parse_record(text: str) -> dict:
           > 短数字日期（11-25，年份取今年）> 前天 > 昨天 > 今天；非法日期回退今天
     置信度：金额 +（类别或收入方向）命中 = 0.9，否则 0.5
     """
+    # ⓪ 小费先行：屏蔽句中所有小费片段，避免小费数字参与主价格竞争
+    #    （"酒店房费300，给20元小费"里 20 带元单位、300 不带；两处小费时也不能让 2 元顶替主价格）
+    tip, _tip_match = _find_tip(text)
+    pick_text = _mask_tip_fragments(text)
     # ① 抓金额：先屏蔽非金额数字，再从候选里选实际支付；同时保留位置供方向判断
-    amount, amount_start, amount_end = _pick_amount(text)
-    # ①-b 主价格+优惠：唯一优惠数字时减成实付；拿不准（满减无实付/优惠≥主价）置 None 走人工确认
-    amount, discount_note = _apply_discount(text, amount)
+    amount, amount_start, amount_end = _pick_amount(pick_text)
 
-    # ② 定方向：收入词必须紧贴选中的金额，避免“退款失败，午饭25”被误判
+    # ② 定方向（先于金额调整）：收入词必须紧贴选中的金额，避免“退款失败，午饭25”被误判。
+    #    收入句里的“减/小费”不是折扣/加成（"工资减了500"、"兼职工资500，小费200"），
+    #    方向不定下来就做减法/加法会静默记错，且与 parser 真模型兜底层口径不一致。
     direction, direction_hit = _detect_direction(text, amount, amount_start, amount_end)
 
-    # ③ 定类别：扫关键词表
+    # ③ 金额调整只对支出做：优惠减法 → 小费加法；拿不准（满减无实付/优惠≥主价）置 None 走人工
+    discount_note = tip_note = None
+    if direction == DIRECTION_EXPENSE:
+        amount, discount_note = _apply_discount(text, amount)
+        # 优惠算完再加成；主价格缺失（None）时不猜，继续走人工确认
+        amount, tip_note = _apply_tip(text, amount, tip)
+    amount_notes = [note for note in (discount_note, tip_note) if note]
+    discount_note = "；".join(amount_notes) if amount_notes else None
+
+    # ④ 定类别：扫关键词表
     category = DEFAULT_CATEGORY
     hit_keyword = False
     for cat, words in CATEGORY_KEYWORDS.items():
@@ -369,16 +486,16 @@ def parse_record(text: str) -> dict:
             hit_keyword = True
             break
 
-    # ④ 定时间：完整数字日期 > 中文月日 > 短数字日期 > 前天 > 昨天 > 今天
+    # ⑤ 定时间：完整数字日期 > 中文月日 > 短数字日期 > 前天 > 昨天 > 今天
     now = datetime.now()
     day = _resolve_date(text, now)
 
-    # ⑤ 缺金额就记下来
+    # ⑥ 缺金额就记下来
     missing = []
     if amount is None:
         missing.append("amount")
 
-    # ⑥ 置信度：金额 +（类别或收入方向）命中
+    # ⑦ 置信度：金额 +（类别或收入方向）命中
     confidence = 0.9 if (amount is not None and (hit_keyword or direction_hit)) else 0.5
 
     # 组装 9 个字段返回
@@ -436,17 +553,21 @@ def parse_query(text: str) -> dict:
     now = datetime.now()
     today = now.date()
 
+    # ⓪ 意图门禁：与真模型路径的事后校验共用 has_query_intent，两路径拒答口径一致
+    if not has_query_intent(text):
+        raise ValueError(QUERY_INTENT_REJECT_MSG)
+
     # ① metric：compare > rank > count > sum，顺序不能乱
-    if any(w in text for w in ("比", "对比", "比较", "多花了", "少花了", "多还是少")):
+    if any(w in text for w in ("比", "对比", "比较", "相比", "环比", "同比", "多花了", "少花了", "多还是少")):
         metric = "compare"
-    elif any(w in text for w in ("哪类", "哪一类", "最多", "排行", "大头", "占比", "top")):
+    elif any(w in text for w in ("哪类", "哪一类", "哪些", "最多", "最少", "排行", "大头", "占比", "top")):
         metric = "rank"
     elif any(w in text for w in ("几笔", "多少笔", "笔数", "几次", "记了")):
         metric = "count"
-    elif any(w in text for w in ("多少", "花了", "支出", "消费", "用了", "买了")):
+    elif any(w in text for w in ("多少", "花了", "支出", "消费", "用了", "买了", "平均")):
         metric = "sum"
     else:
-        raise ValueError("没听懂这个问题，试试『上个月吃饭花了多少』")
+        raise ValueError(QUERY_INTENT_REJECT_MSG)
 
     # ② 时间区间：代码精确算（月末用"下月 1 号减 1 天"，不会少一天）
     if "上个月" in text or "上月" in text:
