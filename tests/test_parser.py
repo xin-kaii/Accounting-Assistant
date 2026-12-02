@@ -104,6 +104,105 @@ def test_parse_record_mock_path_when_not_ready(monkeypatch):
     assert out["direction"] == "income"
 
 
+# ---------- 规则兜底：模型不遵守 prompt 时，日期/优惠由离线规则强制纠偏 ----------
+
+def _stub_model(monkeypatch, raw: dict):
+    """模拟一个返回指定（可能是错的）结果的真模型。"""
+    monkeypatch.setattr(config, "llm_ready", lambda: True)
+    monkeypatch.setattr(client, "chat_json", lambda system, user: dict(raw))
+
+
+def test_rule_guarantee_fixes_iso_date_model_missed(monkeypatch):
+    # 队长报的 bug：模型把 2026-11-25 漏解析成今天，规则必须强制改回
+    _stub_model(monkeypatch, {
+        "amount": 25, "direction": "expense", "category": "餐饮",
+        "occurred_at": "2026-11-29 00:00:00", "missing_fields": [],
+    })
+    out = parser.parse_record("2026-11-25 午饭25")
+    assert out["occurred_at"].startswith("2026-11-25")
+    assert out["amount"] == 25.0
+
+
+def test_rule_guarantee_fixes_chinese_and_short_date(monkeypatch):
+    _stub_model(monkeypatch, {
+        "amount": 50, "direction": "expense", "category": "通讯",
+        "occurred_at": "2026-11-29 00:00:00", "missing_fields": [],
+    })
+    out = parser.parse_record("11月20号充话费50")
+    assert out["occurred_at"].startswith("2026-11-20")
+
+    _stub_model(monkeypatch, {
+        "amount": 25, "direction": "expense", "category": "餐饮",
+        "occurred_at": "2026-11-29 00:00:00", "missing_fields": [],
+    })
+    out2 = parser.parse_record("11/20 午饭25")
+    assert out2["occurred_at"].startswith("2026-11-20")
+
+
+def test_rule_guarantee_fixes_coupon_original_price(monkeypatch):
+    # 队长报的 bug：模型只记原价 15，规则必须改成实付 12 并留痕
+    _stub_model(monkeypatch, {
+        "amount": 15, "direction": "expense", "category": "餐饮",
+        "note": None, "missing_fields": [],
+    })
+    out = parser.parse_record("奶茶15，用券减3")
+    assert out["amount"] == 12.0
+    assert "减3" in (out["note"] or "")
+    assert "amount" not in out["missing_fields"]
+
+
+def test_rule_guarantee_idempotent_when_model_already_correct(monkeypatch):
+    # 模型已经算对实付 12，规则再算一遍也是 12，不能二次扣减
+    _stub_model(monkeypatch, {
+        "amount": 12, "direction": "expense", "category": "餐饮",
+        "note": "券后价", "missing_fields": [],
+    })
+    out = parser.parse_record("奶茶15，用券减3")
+    assert out["amount"] == 12.0
+
+
+def test_rule_guarantee_manjian_without_base_forces_none(monkeypatch):
+    # 满减无主价：模型若错给 100，规则置 None 走人工，不静默记错
+    _stub_model(monkeypatch, {
+        "amount": 100, "direction": "expense", "category": "餐饮",
+        "missing_fields": [],
+    })
+    out = parser.parse_record("满100减20")
+    assert out["amount"] is None
+    assert "amount" in out["missing_fields"]
+
+
+def test_rule_guarantee_keeps_model_date_without_cue(monkeypatch):
+    # 规则看不懂的"周五"，保留模型给的日期，不覆盖成今天
+    _stub_model(monkeypatch, {
+        "amount": 30, "direction": "expense", "category": "餐饮",
+        "occurred_at": "2026-11-27 19:00:00", "missing_fields": [],
+    })
+    out = parser.parse_record("周五聚餐30")
+    assert out["occurred_at"].startswith("2026-11-27")
+
+
+def test_rule_guarantee_skips_discount_for_income(monkeypatch):
+    # 收入句子里的"减"不是打折，不能拿模型的金额再减一遍
+    _stub_model(monkeypatch, {
+        "amount": 4500, "direction": "income", "category": "其他",
+        "missing_fields": [],
+    })
+    out = parser.parse_record("工资减了500，发4500")
+    assert out["amount"] == 4500.0
+    assert out["direction"] == "income"
+
+
+def test_rule_guarantee_paid_cue_not_subtracted(monkeypatch):
+    # 已有"实付"字样时模型给的就是实付，规则不做减法
+    _stub_model(monkeypatch, {
+        "amount": 12, "direction": "expense", "category": "餐饮",
+        "missing_fields": [],
+    })
+    out = parser.parse_record("用券减3，实付12")
+    assert out["amount"] == 12.0
+
+
 # ---------- classifier：真模型路径 + 降级 ----------
 
 def test_classify_mock_path(monkeypatch):
