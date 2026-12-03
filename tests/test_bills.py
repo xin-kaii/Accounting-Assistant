@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date
 
 from app.ui.page_bills import (
+    _filter_by_source,
     _group_by_day,
     _range_for,
     _rows_table,
@@ -72,3 +73,16 @@ def test_rows_table_escapes_pipe():
     rows = [{"occurred_at": "2026-11-22 12:00:00", "amount": 1.0, "direction": "expense",
              "category": "其他", "merchant": None, "note": "a|b", "source": "manual"}]
     assert "a｜b" in _rows_table(rows)    # 竖线不能把表格撑坏
+
+
+def test_filter_by_source_all_returns_everything():
+    rows = _rows()
+    assert _filter_by_source(rows, "全部") is rows
+
+
+def test_filter_by_source_keeps_only_matching():
+    rows = _rows()
+    receipt = _filter_by_source(rows, "小票")
+    assert len(receipt) == 1 and receipt[0]["source"] == "receipt"
+    assert _filter_by_source(rows, "文字")[0]["source"] == "text"
+    assert _filter_by_source(rows, "手动")[0]["source"] == "manual"
