@@ -33,6 +33,11 @@ except Exception:  # pragma: no cover
     _update_from_a = None
     _delete_from_a = None
 
+try:  # C 的修正记录（"越记越准"）
+    from app.services.corrections import count as _corrections_count
+except Exception:  # pragma: no cover
+    _corrections_count = None
+
 _DIRECTION_LABELS = {DIRECTION_EXPENSE: "支出", DIRECTION_INCOME: "收入"}
 _SOURCE_LABELS = {"text": "文字", "receipt": "小票", "manual": "手动"}
 _SOURCE_CHOICES = {"文字": "text", "小票": "receipt", "手动": "manual"}
@@ -271,3 +276,12 @@ def render() -> None:
         st.write("")
 
     st.caption("改 / 删：展开上面的「✏️ 改一笔 / 删一笔」。删除不可恢复，所以要先勾确认。")
+
+    # 让"越记越准"看得见：你在记账页改过几次 AI 的结果，这里就有几个数字
+    if _corrections_count is not None:
+        try:
+            saved_corrections = _corrections_count()
+        except Exception:  # pragma: no cover
+            saved_corrections = 0
+        if saved_corrections:
+            st.caption(f"已记录 {saved_corrections} 条人工修正（AI 改错的地方，留着给解析器当例子）")

@@ -286,6 +286,32 @@ def _payload(record: dict) -> dict:
     return {k: record[k] for k in _CONTRACT_FIELDS if k in record}
 
 
+def _record_correction_if_changed(draft: dict, final: dict) -> None:
+    """用户把 AI 的结果改掉了，就记一笔修正（失败绝不能挡住记账）。
+
+    优先级：A 的 `ledger.record_correction`（他分支上已实现，还没合进 main）
+    → 退回本仓库的 `app/services/corrections.py`。两边同一张表、同一套列。
+    """
+    raw = draft.get("raw_input") or draft.get("raw_text") or ""
+
+    try:
+        from app.services.ledger import record_correction as _from_a
+    except Exception:  # pragma: no cover
+        _from_a = None
+    if _from_a is not None:
+        try:
+            _from_a(raw, draft, final)
+            return
+        except Exception:  # 未实现（NotImplementedError）或实现有 bug，都走兜底
+            pass
+
+    try:
+        from app.services.corrections import record as _from_c
+        _from_c(raw, draft, final)
+    except Exception:  # pragma: no cover - 记录是加分项，炸了也要能记账
+        pass
+
+
 def _save_record(record: dict) -> tuple[int | None, str]:
     """record -> (数据库 id, 说明)。id 为 None 表示没入库（演示模式）。
 
@@ -727,6 +753,7 @@ def render() -> None:
 
         edited = render_confirm_card(draft)
         if edited is not None:
+            _record_correction_if_changed(draft, edited)
             tx_id, warn = _save_record(edited)
             if tx_id is None:
                 st.session_state["rec_save_state"] = "会话内暂存（A 的 add_transaction 未接通）"
