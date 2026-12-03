@@ -203,6 +203,94 @@ def test_rule_guarantee_paid_cue_not_subtracted(monkeypatch):
     assert out["amount"] == 12.0
 
 
+def test_rule_guarantee_fixes_tip_ignored_by_model(monkeypatch):
+    # 队长报的 bug：模型只记原价 25，忽略 3 元小费，规则必须加成到 28 并留痕
+    _stub_model(monkeypatch, {
+        "amount": 25, "direction": "expense", "category": "交通",
+        "note": None, "missing_fields": [],
+    })
+    out = parser.parse_record("25元打车，给3元小费")
+    assert out["amount"] == 28.0
+    assert "小费" in (out["note"] or "")
+
+
+def test_rule_guarantee_tip_idempotent_when_model_correct(monkeypatch):
+    # 模型已经算对 28，规则再算一遍也是 28，不能重复加
+    _stub_model(monkeypatch, {
+        "amount": 28, "direction": "expense", "category": "交通",
+        "note": "含小费", "missing_fields": [],
+    })
+    out = parser.parse_record("25元打车，给3元小费")
+    assert out["amount"] == 28.0
+
+
+def test_rule_guarantee_skips_tip_for_income(monkeypatch):
+    # 收入方向不做小费加成
+    _stub_model(monkeypatch, {
+        "amount": 500, "direction": "income", "category": "其他",
+        "missing_fields": [],
+    })
+    out = parser.parse_record("收到小费500")
+    assert out["amount"] == 500.0
+    assert out["direction"] == "income"
+
+
+def test_rule_guarantee_multi_tip_keeps_base_amount(monkeypatch):
+    # 两处小费：规则不猜加成，但主价格 25 必须保住，不能被小费数字顶替
+    _stub_model(monkeypatch, {
+        "amount": 25, "direction": "expense", "category": "交通",
+        "missing_fields": [],
+    })
+    out = parser.parse_record("打车25，小费3元，又给2元小费")
+    assert out["amount"] == 25.0
+    assert "小费" not in (out["note"] or "")
+
+
+def test_rule_guarantee_percent_tip_not_treated_as_yuan(monkeypatch):
+    # 百分比小费不支持：不能把 10% 当 10 元加成，保留模型给的主价格
+    _stub_model(monkeypatch, {
+        "amount": 200, "direction": "expense", "category": "居住",
+        "missing_fields": [],
+    })
+    out = parser.parse_record("房费200，小费10%")
+    assert out["amount"] == 200.0
+    assert "小费" not in (out["note"] or "")
+
+
+def test_rule_guarantee_flips_expense_to_income_for_salary_deduction(monkeypatch):
+    # 模型把「工资减了500，发4500」误判成支出并准备做减法时，规则层必须翻回收入、保住 4500
+    _stub_model(monkeypatch, {
+        "amount": 4500, "direction": "expense", "category": "其他",
+        "missing_fields": [],
+    })
+    out = parser.parse_record("工资减了500，发4500")
+    assert out["direction"] == "income"
+    assert out["amount"] == 4500.0
+    assert "减" not in (out["note"] or "")
+
+
+def test_rule_guarantee_keeps_expense_when_two_independent_amounts(monkeypatch):
+    # 守卫：两笔交易句（5000 是独立可用金额）规则不翻转，咖啡 25 仍是支出
+    _stub_model(monkeypatch, {
+        "amount": 25, "direction": "expense", "category": "餐饮",
+        "missing_fields": [],
+    })
+    out = parser.parse_record("工资5000，买咖啡25")
+    assert out["direction"] == "expense"
+    assert out["amount"] == 25.0
+
+
+def test_rule_guarantee_keeps_expense_when_income_word_unrelated(monkeypatch):
+    # 守卫：收入词说的是工资条、句中再无其他数字时，不能翻成收入
+    _stub_model(monkeypatch, {
+        "amount": 25, "direction": "expense", "category": "餐饮",
+        "missing_fields": [],
+    })
+    out = parser.parse_record("工资条打印，午饭25")
+    assert out["direction"] == "expense"
+    assert out["amount"] == 25.0
+
+
 # ---------- classifier：真模型路径 + 降级 ----------
 
 def test_classify_mock_path(monkeypatch):

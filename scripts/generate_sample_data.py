@@ -213,15 +213,18 @@ def generate(anchor: date | None = None, rows: int = TARGET_ROWS) -> list[dict]:
     return records
 
 
+# CSV 的列顺序：评审和测试都依赖它，别随手改
+CSV_FIELDS = (
+    "seed_key", "occurred_at", "amount", "direction", "category",
+    "subcategory", "merchant", "note", "source",
+)
+
+
 def write_csv(records: list[dict], path: Path = OUT_CSV) -> None:
     """写 CSV。列顺序固定，UTF-8 编码（不然 Windows 上会乱码）。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fields = [
-        "seed_key", "occurred_at", "amount", "direction", "category",
-        "subcategory", "merchant", "note", "source",
-    ]
     with path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
+        writer = csv.DictWriter(f, fieldnames=list(CSV_FIELDS))
         writer.writeheader()
         writer.writerows(records)
     print(f"已生成 {len(records)} 条示例账单：{path}")

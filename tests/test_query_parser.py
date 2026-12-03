@@ -309,3 +309,91 @@ def test_answer_stats未合入时兜底不崩(db, monkeypatch):
     monkeypatch.setattr(query_parser.stats, "get_stats", _boom)
     answer = query_parser.answer_query("吃饭花了多少")
     assert answer == query_parser.STATS_NOT_READY_MSG
+
+
+# ---------- 越界拒答：不是查账的话，两条路径都不许硬凑成查询 ----------
+
+@pytest.fixture()
+def offline(monkeypatch):
+    """显式钉死离线路径：同一输入打真模型两次结果可能不同，测试必须确定性。"""
+    monkeypatch.setattr(config, "llm_ready", lambda: False)
+
+
+def test_越界_推荐股票应拒答(offline):
+    with pytest.raises(ValueError):
+        query_parser.parse_query("推荐个股票")
+
+
+def test_越界_天气问题应拒答(offline):
+    with pytest.raises(ValueError):
+        query_parser.parse_query("今天天气怎么样")
+
+
+def test_越界_贷款口子应拒答(offline):
+    with pytest.raises(ValueError):
+        query_parser.parse_query("帮我找个贷款口子")
+
+
+def test_越界_记账话术不应变成统计(offline):
+    # "午饭25"是记账不是查账，绝不能返回一个看着合理的统计
+    with pytest.raises(ValueError):
+        query_parser.parse_query("午饭25")
+
+
+def test_越界_真模型硬解析也要拦住(monkeypatch):
+    # 本次根因：模型为凑 JSON 把贷款问题硬解析成合法 rank，事后校验必须拦下
+    monkeypatch.setattr(config, "llm_ready", lambda: True)
+    monkeypatch.setattr(client, "chat_json", lambda system, user: {
+        "metric": "rank", "time_start": "2026-12-01",
+        "time_end": "2026-12-01", "category": None, "direction": "expense",
+    })
+    with pytest.raises(ValueError):
+        query_parser.parse_query("帮我找个贷款口子")
+
+
+# ---------- 意图口径审计：两路径必须一致，且不能靠单字词绕过 ----------
+
+# 离线规则认的查账问法，配 Key 走真模型时也必须放行（修复前模型路径会误拒）
+INTENT_CONSISTENT_CASES = [
+    "本月总消费",
+    "查一下消费排行",
+    "这个月大头花在哪",
+    "各类别占比",
+    "这个月平均每次花多少",
+]
+
+
+@pytest.mark.parametrize("question", INTENT_CONSISTENT_CASES)
+def test_意图词_离线接受的问法真模型路径也放行(monkeypatch, question):
+    monkeypatch.setattr(config, "llm_ready", lambda: True)
+    monkeypatch.setattr(client, "chat_json", lambda system, user: {
+        "metric": "sum", "time_start": "2026-12-01", "time_end": "2026-12-01",
+        "category": None, "direction": "expense",
+    })
+    query = query_parser.parse_query(question)  # 不抛 ValueError 即通过
+    assert query["metric"] == "sum"
+
+
+# 越界句子撞上意图词里的单字/宽义词，两条路径都要拦住，不能返回统计
+INTENT_BYPASS_CASES = [
+    "比如推荐个股票",        # 「比」不能放行：比如不是对比
+    "我花了好大力气找贷款口子",  # 「花了」不能放行：花力气不是花钱
+    "合计着帮我找个贷款",      # 「合计」不能放行：合计着是盘算不是求和
+]
+
+
+@pytest.mark.parametrize("question", INTENT_BYPASS_CASES)
+def test_越界_宽义词绕过_离线路径拦住(offline, question):
+    with pytest.raises(ValueError):
+        query_parser.parse_query(question)
+
+
+@pytest.mark.parametrize("question", INTENT_BYPASS_CASES)
+def test_越界_宽义词绕过_真模型路径也拦住(monkeypatch, question):
+    monkeypatch.setattr(config, "llm_ready", lambda: True)
+    monkeypatch.setattr(client, "chat_json", lambda system, user: {
+        "metric": "sum", "time_start": "2026-12-01", "time_end": "2026-12-01",
+        "category": None, "direction": "expense",
+    })
+    with pytest.raises(ValueError):
+        query_parser.parse_query(question)

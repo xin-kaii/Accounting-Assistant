@@ -30,6 +30,15 @@ INCOME_UNSUPPORTED_MSG = "目前查账只支持支出统计，收入类问题暂
 # 明细最多展示几笔，再多让用户去账单页看
 DETAIL_LIMIT = 5
 
+# 查账意图门禁复用离线规则的唯一口径（mock_llm.has_query_intent），
+# 保证同一句话配不配 Key、走哪条路径，拒答/放行结论完全一致。
+INTENT_REJECT_MSG = mock_llm.QUERY_INTENT_REJECT_MSG
+
+
+def _has_query_intent(text: str) -> bool:
+    """原文里有没有查账意图；薄封装，实际判断在 mock_llm.QUERY_INTENT_RE。"""
+    return mock_llm.has_query_intent(text)
+
 
 def _normalize_query(raw: dict) -> dict:
     """把模型返回的查询条件清洗/校验成 5 个字段。
@@ -87,10 +96,16 @@ def parse_query(text: str) -> dict:
     if config.llm_ready():
         try:
             raw = client.chat_json(prompts.SYSTEM_PARSE_QUERY, text)
-            return _normalize_query(raw)
+            query = _normalize_query(raw)
         except (client.LLMError, ValueError):
-            # 真模型不可用或输出不合法：降级离线规则
-            pass
+            # 真模型不可用或输出不合法：降级离线规则（离线自己会拒答越界问句）
+            return mock_llm.parse_query(text)
+        # 事后意图校验：模型可能把非查账的话硬解析成"合法"查询（实测
+        # 「帮我找个贷款口子」-> rank、「午饭25」-> sum），没有查账意图词一律拒答，
+        # 抛 ValueError 走对话页拒答话术，绝不让看着合理的统计答非所问
+        if not _has_query_intent(text):
+            raise ValueError(INTENT_REJECT_MSG)
+        return query
     return mock_llm.parse_query(text)
 
 
