@@ -146,12 +146,13 @@ def chat_vision(
 ) -> dict[str, Any]:
     """让视觉模型看一张图，返回 JSON。
 
-    给 C 用。图片转 base64 塞进 image_url（data URI 格式）。
+    **未接入，仅作接口占位。** 小票识别实际走 `app/ocr/receipt.py` 的
+    `_ask_vision()`——C 直接用 openai SDK 调视觉模型，省掉一层封装。
+    这个函数留着是为了以后把 OCR 的模型调用收口到 llm 层时有个现成签名，
+    现在没有任何调用方。见 README「已知问题与未完成」。
 
     raise LLMError：没配 VLM_API_KEY / 超时 / 返回的不是 JSON
-
-    TODO(B) 第 5 天（或 C 直接用 openai SDK 自己写，两人商量）
     """
     if not config.vlm_ready():
         raise LLMError("未配置 VLM_API_KEY")
-    raise NotImplementedError("TODO(B/C) 第 5 天")
+    raise NotImplementedError("未接入：OCR 目前直接调 openai SDK，见 app/ocr/receipt.py")

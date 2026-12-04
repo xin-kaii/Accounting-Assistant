@@ -200,9 +200,11 @@ def parse_record(text: str) -> dict:
 def parse_multiple(text: str) -> list[dict]:
     """一条消息里有多笔账时用（例："打车32，午饭25"）。
 
-    返回 list[dict]，每项结构和 parse_record 一样。
-    做不完可以不做，先把单笔跑通。
+    **未接入，仅作接口占位。** 本次只做单笔：一句话里有多笔时，
+    离线规则返回 amount=None 让用户手填，真模型也只解析第一笔。
+    多笔拆单要处理"哪几个数字属于哪一笔"的切分，收益低于成本，明确不做。
+    见 README「已知问题与未完成」。现在没有任何调用方。
 
-    TODO(B) 加分项
+    返回 list[dict]，每项结构和 parse_record 一样。
     """
-    raise NotImplementedError("TODO(B) 加分项，可跳过")
+    raise NotImplementedError("未接入：本次只做单笔，见 README 未完成部分")
