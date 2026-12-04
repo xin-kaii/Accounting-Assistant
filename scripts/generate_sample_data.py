@@ -262,6 +262,33 @@ def _exists(record: dict) -> bool:
     return row is not None
 
 
+def _stale_rows(records: list[dict]) -> list[dict]:
+    """库里存在、但**不在本次生成列表里**的行。
+
+    为什么会有：`--import` 是"缺了就补"，从不删旧行。生成器的内容随版本微调
+    （比如同一笔账的时间/金额差几秒几块钱），旧版本留下的那条就永远对不上，
+    一直留在库里。它不会让演示崩，但会让"总笔数"和 CSV 对不上（121 vs 120），
+    评审对着 README 一数就会问。
+    """
+    from app.db.conn import tx
+    from app.money import to_cents
+
+    wanted = {
+        (r["occurred_at"], to_cents(r["amount"]), r["category"], r["merchant"] or "")
+        for r in records
+    }
+    stale = []
+    with tx() as conn:
+        for row in conn.execute(
+            "SELECT id, occurred_at, amount, category, COALESCE(merchant, '') AS merchant"
+            " FROM transactions"
+        ):
+            key = (row["occurred_at"], row["amount"], row["category"], row["merchant"])
+            if key not in wanted:
+                stale.append(dict(row))
+    return stale
+
+
 def import_into_db(records: list[dict], anchor: date | None = None) -> int:
     """把示例数据灌进数据库。返回实际写入条数。
 
@@ -296,6 +323,20 @@ def import_into_db(records: list[dict], anchor: date | None = None) -> int:
         return 0
 
     print(f"已写入数据库 {inserted} 条（跳过了已存在的 {len(records) - inserted} 条）")
+
+    # 只增不删的副作用：库里可能还留着旧版本的行，笔数会比 CSV 多
+    stale = _stale_rows(records)
+    if stale:
+        print()
+        print(f"⚠️ 库里还有 {len(stale)} 笔不在本次生成的数据里（旧版本残留）：")
+        for row in stale[:5]:
+            print(f"     #{row['id']}  {row['occurred_at']}  {row['amount'] / 100:.2f}  {row['category']}")
+        if len(stale) > 5:
+            print(f"     …… 还有 {len(stale) - 5} 笔")
+        print("   演示前建议整库重置，保证笔数和示例数据严格一致：")
+        print("     docker compose down && rm data/app.db && docker compose up -d")
+        print("   （Windows：docker compose down; Remove-Item data\\app.db -Force; docker compose up -d）")
+
     return inserted
 
 
