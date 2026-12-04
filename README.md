@@ -96,7 +96,7 @@ docker compose up -d --build
 | ③ | 自然语言查账 | `parse_query()` 解析时间 + 类别 + 指标，再交给 SQL 统计；**模型只出查询条件，金额一律由 SQL 算** | 问账页点三个示例问题；`pytest tests/test_query_parser.py` |
 | ④ | 预算设定与超支提醒 | `set_budget()` 按类别或总额设上限；三档 < 70% 绿 / 70–100% 黄 / > 100% 红（刚好 100% 算黄灯，不算超支） | 设 800 元餐饮预算、录 920 元餐饮 → 预算页进度条变红并提示超支 |
 
-**加分项**：月度对比 `compare_months()` ✅｜图表可视化 ✅｜越界请求拒答 ✅｜薄 REST 接口 ✅（12 个端点，主链路不依赖）｜修正记录 🟡（数据层 `record_correction()` / `list_corrections()` 已实现并有 5 个单测，页面与 prompt few-shot 待接）
+**加分项**：月度对比 `compare_months()` ✅｜图表可视化 ✅｜越界请求拒答 ✅｜薄 REST 接口 ✅（12 个端点，主链路不依赖）｜修正记录「越记越准」🟡（数据层 + 页面已通，prompt few-shot 待接，见文末未完成部分）
 
 **越界拒答怎么做的**：查账意图门禁 `QUERY_INTENT_RE` 是**离线与真模型共用的唯一口径**，
 真模型返回后再过一道事后校验。「帮我找个贷款口子」「今天天气怎么样」这类不含查账意图的
@@ -106,7 +106,7 @@ docker compose up -d --build
 
 ```bash
 & ".\.venv\Scripts\python.exe" scripts/check_e2e.py    # 13 项：输入 → 解析 → 确认 → 入库 → 账单可见
-& ".\.venv\Scripts\python.exe" -m pytest               # 277 个用例，全离线（临时库、不调模型、不花钱）
+& ".\.venv\Scripts\python.exe" -m pytest               # 285 个用例，全离线（临时库、不调模型、不花钱）
 ```
 
 ---
@@ -206,11 +206,11 @@ accounting-assistant/
 **未完成**：
 
 - **多轮追问与澄清**：信息不全时只做单轮追问，不做多轮对话（11/22 主动砍掉）
-- **50 条评测集**：只有 277 个单元测试保证行为正确，没有端到端的准确率数字
-- **修正记录只做了一半「越记越准」**：数据层 `record_correction()` /
-  `list_corrections()` 已实现并有 5 个单测（修正记录落库、AI 原始结果可为空、
-  新的在前、JSON 坏数据不抛异常）；**还差两处串联**——确认卡片要把「AI 原始结果」
-  传给 `record_correction()`，prompt 要从 `list_corrections()` 取几条拼成 few-shot
+- **50 条评测集**：只有 285 个单元测试保证行为正确，没有端到端的准确率数字
+- **修正记录只差 prompt 那一环「越记越准」**：数据层 `record_correction()` /
+  `list_corrections()` 与页面都已通——确认卡片改过的字段会写进 `corrections` 表
+  （只记真正变了的字段，看一眼不改不会产生记录），账单页会显示已记录条数；
+  **还差 prompt 把 `list_corrections()` 取回的几条拼成 few-shot**，模型行为才会真的跟着变
 
 取舍与降级方案的完整说明见 [`docs/04`](docs/04-未完成与取舍.md)。
 
