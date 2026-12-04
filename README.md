@@ -63,7 +63,7 @@ docker compose down             # 停止并删除容器（data/ 里的账单和�
 docker compose up -d --build    # 改完代码重新构建并启动
 ```
 
-> 说明：**镜像是磁盘上的文件，不能"停止"；能停止的是容器**。
+> 说明：**镜像是磁盘上的文件，不能「停止」；能停止的是容器**。
 > 日常演示用 `stop` 就够；想彻底清掉容器用 `down`（`down -v` 也一样，本项目用的是
 > 宿主机目录挂载，账单不会丢）。
 
@@ -141,11 +141,11 @@ bash run.sh
 
 | 层 | 用什么 | 为什么 |
 |---|---|---|
-| 界面 | Streamlit 1.67 | 纯 Python，零基础团队唯一能在 15 天内做出可点界面的方案 |
-| 文本理解 | OpenAI 兼容接口（默认 DeepSeek），失败自动退离线规则 | 没配 Key / 断网 / 额度用完也能演示 |
-| 图片识别 | 智谱 glm-4v-flash | 中文小票版式乱，传统 OCR 抽字段撑不住演示（见 [`docs/04`](docs/04-未完成与取舍.md)） |
-| 数据 | SQLite（单文件）+ 手写 SQL，无 ORM | 评审 clone 下来零配置就能跑，不用装数据库服务 |
-| 容器 | Docker（python:3.13-slim，非 root、带健康检查、数据卷持久化） | 一条 `docker compose up -d --build` 就能跑 |
+| 界面 | Streamlit 1.67 | 纯 Python；零基础团队 15 天内做出可点界面的唯一方案 |
+| 文本理解 | OpenAI 兼容接口（默认 DeepSeek） | 配了 Key 走真模型，没配 / 断网 / 额度用完自动退离线规则 |
+| 图片识别 | 智谱 glm-4v-flash | 中文小票版式乱、字迹杂，传统 OCR 抽字段撑不住演示（见 [`docs/04`](docs/04-未完成与取舍.md)） |
+| 数据 | SQLite 单文件 + 手写 SQL | 无 ORM；评审 clone 下来零配置就能跑，不用装数据库服务 |
+| 容器 | Docker（python:3.13-slim） | 非 root、带健康检查、数据卷持久化；一条 `docker compose up -d --build` 跑起来 |
 
 **一次记账，数据怎么流**：
 
@@ -192,10 +192,10 @@ accounting-assistant/
 
 | 模块 | 维护人 | 说明 |
 |---|---|---|
-| `app/db/` `app/services/` `app/api.py` `Dockerfile` | A | 建表、账单增删改查、统计、预算、接口、容器化 |
+| `app/db/` `app/services/` `app/api.py` `Dockerfile` | A | 建表、账单增删改查、统计、预算、薄 REST、容器化 |
+| `page_stats.py` `page_budget.py` | A | 统计页、预算页（调自己写的 service） |
 | `app/llm/` `page_chat.py` | B | 模型调用、3 个 prompt、3 个解析函数、离线兜底 |
 | `app/ocr/` `page_record.py` `page_bills.py` `scripts/` | C | 小票 / 截图识别、记账页、账单页、示例数据 |
-| `page_stats.py` `page_budget.py` | A | 统计页、预算页（调自己写的 service） |
 
 ---
 
@@ -235,7 +235,7 @@ accounting-assistant/
 - **50 条评测集**：只有 291 个单元测试保证行为正确，没有端到端的准确率数字
 - **修正记录的边界**：功能已通（改卡片自动记录 → 解析时当 few-shot 喂回 prompt），
   但只取**最近 5 条、不做过期判断**——如果用户改的是旧版本 prompt 下产生的记录，
-  塞回去未必适用。答辩时说清"取最近 5 条"即可，不要答成"智能筛选"
+  塞回去未必适用。答辩时说清「取最近 5 条」即可，不要答成「智能筛选」
 
 取舍与降级方案的完整说明见 [`docs/04`](docs/04-未完成与取舍.md)。
 
@@ -243,14 +243,27 @@ accounting-assistant/
 
 ## 七、团队分工
 
-| 谁 | 负责 |
-|---|---|
-| **A** | 数据层（建表、账单增删改查、统计、预算）、REST 接口、Docker、文档统稿、合并与集成 |
-| **B** | AI 层（3 个 prompt、3 个解析函数、离线兜底、查账意图门禁）、对话页 |
-| **C** | 小票 / 截图识别、记账页、账单页、示例数据 |
-| **D** | 验收视角：界面走查、陌生人复现、README 校对、答辩演示（11/22–11/29 住院，回归后转验收） |
+| 成员 | 姓名 · GitHub | 负责模块 | 主要交付 |
+|---|---|---|---|
+| **A** | 辛志楷 · [@xin-kaii](https://github.com/xin-kaii) | 数据层 + 集成与交付 | 建表与账单增删改查、统计、预算判断；薄 REST（12 个端点）；Docker 与自动灌数据；示例数据；README 与 8 份文档统稿；合并与联调 |
+| **B** | 曹腾才 · [@XingHai-del](https://github.com/XingHai-del) | AI 层 | 3 个 prompt、3 个解析函数（记账 / 查账 / 分类）；离线规则兜底（`mock_llm.py`）；查账意图门禁与越界拒答；对话页 |
+| **C** | 陈宇 · [@chenyu-code-dev](https://github.com/chenyu-code-dev) | 识别与界面 | 小票 / 截图识别（视觉模型 + 字段清洗）；记账页与确认卡片；账单页改删；示例小票与端到端自检 |
+| **D** | 刘桓熹 · [@Mikaall](https://github.com/Mikaall) | 验收视角 | 界面走查（[`docs/07`](docs/07-界面走查.md)）、陌生人复现（[`docs/08`](docs/08-复现记录.md)）、README 校对、界面截图与答辩材料（11/22–11/29 住院，回归后转验收） |
 
 详细的日程安排与任务转移见 [`docs/01-分工与排期.md`](docs/01-分工与排期.md)。
+
+> 每人的提交记录可用 `git log --author=<邮箱> --oneline` 核对（下表为 12/4 在 **main 分支**上的统计）：
+>
+> | 成员 | git 作者名 | 提交数 |
+> |---|---|---|
+> | A | `xin-kaii` | 104（含合并、文档统稿与示例数据整理） |
+> | B | `XingHai-del` | 10 |
+> | C | `yu-chencc`（另有一次提交署名 `chenyu-code-dev`，同一邮箱 `ab18741@qq.com`） | 15 |
+> | D | `Mikaall` | 5（11/30 回归后转验收视角） |
+>
+> **关于 PR**：只有 C 的页面部分走了 GitHub PR 流程（`#1`）；A/B 的部分是 A 按计划每天在本地
+> `merge` 后 push 到 `main`，所以 PR 列表里看起来只有 C——**不代表只有 C 提交了代码**。
+> 贡献以上面的作者统计、仓库里的提交记录和 [`docs/01`](docs/01-分工与排期.md) 的分工为准。
 
 ---
 
@@ -274,4 +287,5 @@ accounting-assistant/
 | [`assets/答辩-C-3页.pptx`](assets/答辩-C-3页.pptx) | C | 两个入口 / 小票链路 / 已知问题与取舍 |
 | [`assets/答辩-A-3页.pptx`](assets/答辩-A-3页.pptx) | A | 一套字段三人并行 / 金额存分时间分两个 / 评审打开就能跑 |
 
-> 全队合并版在答辩前替换到同一路径；四人的页面共用同一套版式（16:9、微软雅黑、标题 30pt）。
+> B 与 D 的 3 页答辩前补齐后一并合入；四人的页面共用同一套版式（16:9、微软雅黑、标题 30pt）。
+> 合并版会替换到 `assets/答辩演示.pptx`。
