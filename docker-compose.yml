@@ -1,14 +1,21 @@
-# A 负责。第 11 天让评审能一行命令起来。
-# 用法：docker compose up -d --build
+# A 负责。让评审一行命令把服务起起来：docker compose up -d --build
+#
+# 两处容错，都是"评审从零 clone"才会踩到的：
+#   1. env_file 设 required: false —— 评审通常没有 .env。写成必填会在
+#      `docker compose up` 阶段直接报 "env file ... not found"，页面都打不开。
+#      缺 .env 时应用照常启动：文本模型退回离线规则，图片识别不可用。
+#   2. 数据卷挂到宿主机 ./data —— 容器删了账单还在；重新 build 不用重新录数据。
 services:
   app:
     build: .
     image: accounting-assistant:latest
     container_name: accounting-assistant
     ports:
+      # 宿主机 8501 -> 容器 8501。启动后用浏览器打开 http://localhost:8501
       - "8501:8501"
     env_file:
-      - .env
+      - path: .env
+        required: false
     volumes:
       # 数据持久化：容器删了，账单还在宿主机 data/ 里
       - ./data:/app/data
