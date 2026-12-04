@@ -86,6 +86,21 @@ docker compose up -d --build
 | 环境变量 | `.env`（**可选**） | 缺省时应用照样启动：文本模型退回离线规则，图片识别不可用 |
 | 健康检查 | `/_stcore/health` | `docker compose ps` 看到 `healthy` 就是起来了 |
 
+**常用命令**：
+
+```bash
+docker compose ps               # 看状态（Up / healthy）
+docker compose logs -f          # 跟随日志；Ctrl+C 只退出日志，不会停容器
+docker compose stop             # 停止容器（容器还在，下次 start 秒起）
+docker compose start            # 把停掉的容器再起来
+docker compose down             # 停止并删除容器（data/ 里的账单和镜像都不受影响）
+docker compose up -d --build    # 改完代码重新构建并启动
+```
+
+> 说明：**镜像是磁盘上的文件，不能"停止"；能停止的是容器**。
+> 日常演示用 `stop` 就够；想彻底清掉容器用 `down`（`down -v` 也一样，本项目用的是
+> 宿主机目录挂载，账单不会丢）。
+
 > Compose 低于 v2.24 时，`env_file` 的 `required: false` 会报
 > `additional property required is not allowed`：把那段改回 `env_file: [.env]`，
 > 并先 `copy .env.example .env`。
