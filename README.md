@@ -34,7 +34,44 @@ AI 解析成结构化账单，**用户确认后才入库**；统计页按类别�
 
 ## 一、快速开始
 
-### 本地（Python）
+两种方式任选其一：**方式一不用装 Python，方式二不用装 Docker**，跑起来是同一个应用、同一套 120 笔示例数据。
+
+### 方式一：Docker（一条命令）
+
+```bash
+docker compose up -d --build
+```
+
+构建完用浏览器打开 <http://localhost:8501>（容器不会自动弹浏览器）。
+首次启动自动灌 120 笔示例账单，打开就能看到统计和预算，**不用自己造数据**。
+
+| 项 | 值 | 说明 |
+|---|---|---|
+| 端口 | `8501:8501` | 改宿主机端口改 `docker-compose.yml` 的 `ports` |
+| 数据卷 | `./data:/app/data` | 账单落在这个目录，容器删了数据还在 |
+| 环境变量 | `.env`（**可选**） | 缺省时应用照样启动：文本模型退回离线规则，图片识别不可用 |
+| 健康检查 | `/_stcore/health` | `docker compose ps` 看到 `healthy` 就是起来了 |
+
+**常用命令**：
+
+```bash
+docker compose ps               # 看状态（Up / healthy）
+docker compose logs -f          # 跟随日志；Ctrl+C 只退出日志，不会停容器
+docker compose stop             # 停止容器（容器还在，下次 start 秒起）
+docker compose start            # 把停掉的容器再起来
+docker compose down             # 停止并删除容器（data/ 里的账单和镜像都不受影响）
+docker compose up -d --build    # 改完代码重新构建并启动
+```
+
+> 说明：**镜像是磁盘上的文件，不能"停止"；能停止的是容器**。
+> 日常演示用 `stop` 就够；想彻底清掉容器用 `down`（`down -v` 也一样，本项目用的是
+> 宿主机目录挂载，账单不会丢）。
+
+> Compose 低于 v2.24 时，`env_file` 的 `required: false` 会报
+> `additional property required is not allowed`：把那段改回 `env_file: [.env]`，
+> 并先 `copy .env.example .env`。
+
+### 方式二：本地 Python
 
 > 需要 **Python 3.12 或 3.13（64 位）**，**不要用 3.14**——numpy 等库的二进制扩展按解释器
 > 版本编译，装错会出现「`pip show` 说已安装、一导入却报 `No module named 'numpy._core...'`」。
@@ -72,42 +109,6 @@ bash run.sh
 >
 > 灌数据是**只增不删**：库里如果还留着旧版本生成的行，脚本会列出来并提示重置
 > （它不会自己删——多出来的那笔是真数据，不能替你决定）。
-
-### Docker（评审推荐）
-
-```bash
-docker compose up -d --build
-```
-
-构建完用浏览器打开 <http://localhost:8501>（容器不会自动弹浏览器）。
-首次启动自动灌 120 笔示例账单，打开就能看到统计和预算，**不用自己造数据**。
-
-| 项 | 值 | 说明 |
-|---|---|---|
-| 端口 | `8501:8501` | 改宿主机端口改 `docker-compose.yml` 的 `ports` |
-| 数据卷 | `./data:/app/data` | 账单落在这个目录，容器删了数据还在 |
-| 环境变量 | `.env`（**可选**） | 缺省时应用照样启动：文本模型退回离线规则，图片识别不可用 |
-| 健康检查 | `/_stcore/health` | `docker compose ps` 看到 `healthy` 就是起来了 |
-
-**常用命令**：
-
-```bash
-docker compose ps               # 看状态（Up / healthy）
-docker compose logs -f          # 跟随日志；Ctrl+C 只退出日志，不会停容器
-docker compose stop             # 停止容器（容器还在，下次 start 秒起）
-docker compose start            # 把停掉的容器再起来
-docker compose down             # 停止并删除容器（data/ 里的账单和镜像都不受影响）
-docker compose up -d --build    # 改完代码重新构建并启动
-```
-
-> 说明：**镜像是磁盘上的文件，不能"停止"；能停止的是容器**。
-> 日常演示用 `stop` 就够；想彻底清掉容器用 `down`（`down -v` 也一样，本项目用的是
-> 宿主机目录挂载，账单不会丢）。
-
-> Compose 低于 v2.24 时，`env_file` 的 `required: false` 会报
-> `additional property required is not allowed`：把那段改回 `env_file: [.env]`，
-> 并先 `copy .env.example .env`。
-
 ---
 
 ## 二、四项功能（4 / 4 全部打通）
