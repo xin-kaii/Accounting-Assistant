@@ -183,7 +183,11 @@ def parse_record(text: str) -> dict:
     """
     if config.llm_ready():
         try:
-            raw = client.chat_json(prompts.SYSTEM_PARSE_RECORD, text)
+            # 加分项「越记越准」：把用户以前的修正拼成 few-shot 追加在后面。
+            # 没有修正记录时 fewshot_block() 返回空串，prompt 与原来完全一致。
+            raw = client.chat_json(
+                prompts.SYSTEM_PARSE_RECORD + prompts.fewshot_block(), text
+            )
             record = _normalize_record(raw)
             # 模型不保证遵守 prompt：日期/优惠这两类可精确计算的字段由规则强制兜底
             return _apply_rule_guarantees(text, record)

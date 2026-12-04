@@ -329,3 +329,96 @@ def test_classify_falls_back_to_mock(monkeypatch):
 
     monkeypatch.setattr(client, "chat_json", boom)
     assert classifier.classify("打车") == ("交通", 0.7)
+
+
+# ---------- 加分项「越记越准」：修正记录拼成 few-shot ----------
+
+def test_fewshot_空表返回空串(db):
+    from app.llm import prompts
+    assert prompts.fewshot_block() == ""
+
+
+def test_fewshot_有修正时拼进原话和字段(db):
+    from app.llm import prompts
+    from app.services.ledger import record_correction
+
+    record_correction("塔斯汀25", {"category": "其他"}, {"category": "餐饮"})
+
+    block = prompts.fewshot_block()
+    assert "塔斯汀25" in block
+    assert "其他" in block and "餐饮" in block
+    # 中文不转义，prompt 里直接是中文
+    assert "\\u" not in block
+
+
+def test_fewshot_最多取5条(db):
+    from app.llm import prompts
+    from app.services.ledger import record_correction
+
+    for i in range(8):
+        record_correction(f"第{i}句", {"category": "其他"}, {"category": "餐饮"})
+
+    block = prompts.fewshot_block()
+    assert block.count("用户：") == 5
+
+
+def test_fewshot_取不到数据时降级成空串(monkeypatch):
+    """库没初始化 / 查询报错都不能让主链路挂掉，只能少了个例子。"""
+    from app.llm import prompts
+
+    def boom(limit):
+        raise RuntimeError("库没建好")
+
+    monkeypatch.setattr("app.services.ledger.list_corrections", boom)
+    assert prompts.fewshot_block() == ""
+
+
+def test_parse_record_把fewshot拼到system_prompt后面(monkeypatch, db):
+    """真模型路径：确认拼接真的发生在调用处，而不是只写了个函数没人用。"""
+    from app.llm import prompts
+    from app.services.ledger import record_correction
+
+    record_correction("塔斯汀25", {"category": "其他"}, {"category": "餐饮"})
+    monkeypatch.setattr(config, "llm_ready", lambda: True)
+
+    seen = {}
+
+    def fake_chat_json(system, user, **kwargs):
+        seen["system"] = system
+        seen["user"] = user
+        return {
+            "amount": 25.0, "direction": "expense", "category": "餐饮",
+            "subcategory": "快餐", "merchant": "塔斯汀", "note": None,
+            "occurred_at": "2026-11-20 12:00:00", "confidence": 0.95,
+            "missing_fields": [],
+        }
+
+    monkeypatch.setattr(client, "chat_json", fake_chat_json)
+    parser.parse_record("塔斯汀25")
+
+    assert seen["user"] == "塔斯汀25"
+    assert seen["system"].startswith(prompts.SYSTEM_PARSE_RECORD)
+    assert "塔斯汀25" in seen["system"]          # 例子确实拼进去了
+    assert "用户以前改对过的例子" in seen["system"]
+
+
+def test_parse_record_没有修正时prompt与原来完全一致(monkeypatch, db):
+    """空表时 prompt 必须一个字符都不变，否则等于偷偷改了线上行为。"""
+    from app.llm import prompts
+
+    monkeypatch.setattr(config, "llm_ready", lambda: True)
+    seen = {}
+
+    def fake_chat_json(system, user, **kwargs):
+        seen["system"] = system
+        return {
+            "amount": 25.0, "direction": "expense", "category": "餐饮",
+            "subcategory": None, "merchant": None, "note": None,
+            "occurred_at": "2026-11-20 12:00:00", "confidence": 0.9,
+            "missing_fields": [],
+        }
+
+    monkeypatch.setattr(client, "chat_json", fake_chat_json)
+    parser.parse_record("午饭 25")
+
+    assert seen["system"] == prompts.SYSTEM_PARSE_RECORD

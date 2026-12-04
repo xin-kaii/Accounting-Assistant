@@ -126,3 +126,42 @@ SYSTEM_CLASSIFY = f"""判断一条消费记录属于哪一类。
 
 判断不了就输出 {{"category": "其他", "confidence": 0.3}}，不要编造。
 """
+
+
+# ============================================================
+# 4. 修正记录 -> few-shot 段落（加分项「越记越准」）
+# ============================================================
+
+def fewshot_block(limit: int = 5) -> str:
+    """把最近的用户修正拼成一段 few-shot，追加到记账解析的 system prompt。
+
+    数据来自 corrections 表：用户在确认卡片上把 AI 的结果改对了，页面会写一条
+    （原话 + AI 原来给错的字段 + 用户改成的字段）。同类的坑以后就照这个改。
+
+    三条约束：
+        - 空表返回空串，调用方直接拼也不会多出空段落
+        - 取不到数据（库没初始化等）也返回空串，绝不因为加分项把主链路搞挂
+        - 最多 5 条：塞太多会挤掉主 prompt，反而把模型带偏
+
+    只用于记账解析。查账解析和分类跟"这条账记对没记对"无关，不要拼进去。
+    """
+    # 延迟导入：llm 层不该在 import 期就依赖 services 层（容易成环），
+    # 也避免页面还没建库时 import 就炸。
+    from app.services.ledger import list_corrections
+
+    try:
+        rows = list_corrections(limit)
+    except Exception:  # noqa: BLE001 - 加分项，任何异常都降级成"没有例子"
+        return ""
+    if not rows:
+        return ""
+
+    import json
+
+    parts = ["\n【用户以前改对过的例子（同类情况按这个来，比上面的通用例子更可信）】"]
+    for row in rows:
+        parts.append(f"用户：{row['raw_input']}")
+        if row.get("wrong"):
+            parts.append(f"你原来给错的：{json.dumps(row['wrong'], ensure_ascii=False)}")
+        parts.append(f"用户改成的：{json.dumps(row['correct'], ensure_ascii=False)}")
+    return "\n".join(parts)
