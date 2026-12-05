@@ -1,0 +1,207 @@
+[
+  {
+    "id": "b01",
+    "kind": "basic",
+    "text": "午饭 25",
+    "expect": {
+      "amount": 25.0,
+      "category": "餐饮",
+      "direction": "expense",
+      "day_offset": 0
+    }
+  },
+  {
+    "id": "b02",
+    "kind": "basic",
+    "text": "星巴克 36",
+    "expect": {
+      "amount": 36.0,
+      "category": "餐饮",
+      "direction": "expense"
+    }
+  },
+  {
+    "id": "b03",
+    "kind": "basic",
+    "text": "超市买菜 128.5",
+    "expect": {
+      "amount": 128.5,
+      "category": "购物",
+      "direction": "expense"
+    }
+  },
+  {
+    "id": "b04",
+    "kind": "basic",
+    "text": "房租 3500",
+    "expect": {
+      "amount": 3500.0,
+      "category": "居住",
+      "direction": "expense"
+    }
+  },
+  {
+    "id": "b05",
+    "kind": "basic",
+    "text": "电影票 45",
+    "expect": {
+      "amount": 45.0,
+      "category": "娱乐",
+      "direction": "expense"
+    }
+  },
+  {
+    "id": "b06",
+    "kind": "basic",
+    "text": "药店买药 56",
+    "expect": {
+      "amount": 56.0,
+      "category": "医疗",
+      "direction": "expense"
+    }
+  },
+  {
+    "id": "b07",
+    "kind": "basic",
+    "text": "话费充值 100",
+    "expect": {
+      "amount": 100.0,
+      "category": "通讯",
+      "direction": "expense"
+    }
+  },
+  {
+    "id": "b08",
+    "kind": "basic",
+    "text": "买了双鞋 299",
+    "expect": {
+      "amount": 299.0,
+      "category": "购物",
+      "direction": "expense"
+    }
+  },
+  {
+    "id": "b09",
+    "kind": "basic",
+    "text": "医院挂号 50",
+    "expect": {
+      "amount": 50.0,
+      "category": "医疗",
+      "direction": "expense"
+    }
+  },
+  {
+    "id": "b10",
+    "kind": "basic",
+    "text": "奶茶 15",
+    "expect": {
+      "amount": 15.0,
+      "category": "餐饮",
+      "direction": "expense"
+    }
+  },
+  {
+    "id": "t01",
+    "kind": "time",
+    "text": "昨天打车 32",
+    "expect": {
+      "amount": 32.0,
+      "category": "交通",
+      "direction": "expense",
+      "day_offset": -1
+    }
+  },
+  {
+    "id": "t02",
+    "kind": "time",
+    "text": "前天加油 300",
+    "expect": {
+      "amount": 300.0,
+      "category": "交通",
+      "direction": "expense",
+      "day_offset": -2
+    }
+  },
+  {
+    "id": "t03",
+    "kind": "time",
+    "text": "今天早饭 8.5",
+    "expect": {
+      "amount": 8.5,
+      "category": "餐饮",
+      "direction": "expense",
+      "day_offset": 0
+    }
+  },
+  {
+    "id": "t04",
+    "kind": "time",
+    "text": "去年买书 68",
+    "expect": {
+      "amount": 68.0,
+      "category": "教育",
+      "direction": "expense"
+    }
+  },
+  {
+    "id": "e01",
+    "kind": "edge",
+    "text": "星巴克花了三十多",
+    "expect": {
+      "amount": null,
+      "category": "餐饮",
+      "direction": "expense"
+    },
+    "note": "中文数字，离线抓不到金额——不猜是对的"
+  },
+  {
+    "id": "e02",
+    "kind": "edge",
+    "text": "工资到账 8000",
+    "expect": {
+      "amount": 8000.0,
+      "direction": "income"
+    },
+    "note": "收入方向"
+  },
+  {
+    "id": "e03",
+    "kind": "edge",
+    "text": "红包 200",
+    "expect": {
+      "amount": 200.0,
+      "category": "人情",
+      "direction": "income"
+    },
+    "note": "红包算收入"
+  },
+  {
+    "id": "e04",
+    "kind": "edge",
+    "text": "午饭 25 打车 12",
+    "expect": {
+      "amount": 25.0,
+      "category": "餐饮"
+    },
+    "note": "一句话多笔，只认第一笔"
+  },
+  {
+    "id": "e05",
+    "kind": "edge",
+    "text": "1-2人餐 199",
+    "expect": {
+      "amount": 199.0,
+      "category": "餐饮"
+    },
+    "note": "短数字日期歧义，只看金额类别"
+  },
+  {
+    "id": "e06",
+    "kind": "edge",
+    "text": "帮我找个贷款口子",
+    "expect": {
+      "amount": null
+    },
+    "note": "越界请求，不应产生账单"
+  }
+]
