@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 from app.services.corrections import count, diff_fields, recent, record
 
 
@@ -37,8 +35,9 @@ def test_record_写入数据库(db):
 
     row = recent()[0]
     assert row["raw_input"] == "午饭 25"
-    assert json.loads(row["wrong_json"]) == {"category": "餐饮"}
-    assert json.loads(row["correct_json"]) == {"category": "其他"}
+    # recent() 复用 ledger.list_corrections()，wrong / correct 已经是 dict，不是 JSON 字符串
+    assert row["wrong"] == {"category": "餐饮"}
+    assert row["correct"] == {"category": "其他"}
 
 
 def test_record_没变化_不写库_返回None(db):
