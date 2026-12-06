@@ -8,6 +8,10 @@
 AI 解析成结构化账单，**用户确认后才入库**；统计页按类别和月份出饼图与趋势；预算页给类别
 设月度上限、超支变红；还能用一句话问账，**金额一律由 SQL 算，模型只负责理解问题**。
 
+**面向什么场景**：给「想记账但懒得逐项填表」的人——学生、刚工作的上班族。
+典型用法是花完钱随手记一句，月底想知道钱花哪了、这个月餐饮是不是超了。
+**不做多账本、多人共享、银行流水自动同步**——一个人一台电脑、一个 SQLite 文件就够。
+
 ### 界面速览
 
 **① 记账：打一句话，AI 填好，人确认后才入库**
@@ -34,7 +38,8 @@ AI 解析成结构化账单，**用户确认后才入库**；统计页按类别�
 
 ## 一、快速开始
 
-两种方式任选其一：**方式一不用装 Python，方式二不用装 Docker**，跑起来是同一个应用、同一套 120 笔示例数据。
+两种方式跑起来是**同一个应用、同一套 120 笔示例账单**，看到的东西完全一样，机器上有什么就用哪种：
+**装了 Docker 走方式一，有 Python 走方式二。**
 
 ### 方式一：Docker（一条命令）
 
@@ -75,40 +80,95 @@ docker compose up -d --build    # 改完代码重新构建并启动
 
 > 需要 **Python 3.12 或 3.13（64 位）**，**不要用 3.14**——numpy 等库的二进制扩展按解释器
 > 版本编译，装错会出现「`pip show` 说已安装、一导入却报 `No module named 'numpy._core...'`」。
-> 目录下已有 `.venv` 先删掉再建，别原地覆盖。
+>
+> 下面四步，每步都写了「正常应该看到什么」。对不上就看本节末尾的「装不上怎么办」。
 
-```powershell
-Remove-Item -Recurse -Force .venv
+#### 第 0 步：确认 Python 在哪
+
+按 `Win + R` 输入 `cmd` 回车，就是终端。
+
+```bat
+cd /d "你放项目的路径"
+python --version
+```
+
+路径要指到**能看到 `README.md` 和 `requirements.lock.txt` 的那一层**。
+
+| 你看到的 | 怎么办 |
+|---|---|
+| `Python 3.12.x` / `Python 3.13.x` | ✅ 继续第 1 步 |
+| `Python 3.14.x` | ❌ 版本太高。再装一个 Python 3.13（勾 **Add python.exe to PATH**），下面第 1 步改用 `py -3.13 -m venv .venv` |
+| `'python' 不是内部或外部命令` | ❌ Python 没装，或装了没勾 **Add python.exe to PATH**。重装一次并勾上 |
+
+#### 第 1 步：装依赖（3–5 分钟，59 个包）
+
+```bat
 python -m venv .venv
-& ".\.venv\Scripts\python.exe" -m pip install -r requirements.lock.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock.txt
+```
+
+> 机器上装了多个 Python 时，第一行改成 `py -3.13 -m venv .venv` 指定版本。
+
+**正常应该看到**最后一行是 `Successfully installed ...`。
+
+> ⚠️ **第二行必须写 `.\.venv\Scripts\python.exe -m pip`，不要直接敲 `pip`。**
+> 直接 `pip` 会装进系统 Python，`run.bat` 起来会报 `No module named streamlit`。
+
+**装不上？** 见文末「装不上怎么办」——九成是镜像源的问题，不是包不存在。
+
+#### 第 2 步：填 `.env`、灌示例数据
+
+```bat
 copy .env.example .env
-& ".\.venv\Scripts\python.exe" scripts/generate_sample_data.py --anchor 2026-12-02 --import
+```
+
+**然后打开 `.env`，把 `LLM_API_KEY`（文本模型）和 `VLM_API_KEY`（视觉模型，只用文字记账可不填）换成自己的 Key。**
+每个变量上面都有注释，两家供应商的备选也注释在里面，换模型把注释挪一下即可。
+
+> **不想填就跳过**——不填也能跑：文本模型走离线规则，页面会如实标注，只有小票识别会提示先配 Key。
+
+```bat
+.\.venv\Scripts\python.exe scripts\generate_sample_data.py --anchor 2026-12-02 --import
+```
+
+**正常应该看到** `已写入数据库 120 条`（或 `已写入数据库 0 条（跳过了已存在的 120 条）`）。
+`--anchor` 别省——生成器默认拿「今天」当锚点，日期金额都会漂。
+
+#### 第 3 步：启动
+
+```bat
 run.bat
 ```
 
+浏览器自动打开 <http://localhost:8501>；没弹就手动打开。
+
 ```bash
-# macOS / Linux
-rm -rf .venv && python -m venv .venv
+# macOS / Linux 对应命令
+python3 -m venv .venv
 ./.venv/bin/python -m pip install -r requirements.lock.txt
 cp .env.example .env
 ./.venv/bin/python scripts/generate_sample_data.py --anchor 2026-12-02 --import
 bash run.sh
 ```
 
-浏览器打开 <http://localhost:8501>。四条容易踩的：
+#### 装不上怎么办
 
-| 注意 | 原因 |
-|---|---|
-| 用 `requirements.lock.txt`，不用 `requirements.txt` | 前者是 59 个包的完整快照，装出来和我们验证过的环境一致；后者只有 9 个直接依赖，间接依赖会随上游漂版本 |
-| 命令里显式写解释器路径 | `run.bat` 用的是 `.venv`；终端若还激活着 Conda / PyCharm 的环境，`pip install` 会装到别处，启动就报缺库 |
-| `--anchor 2026-12-02` 别省 | 生成器默认拿「今天」当锚点，日期金额都会漂，还会把仓库里的 `sample_transactions.csv` 改成另一套数据 |
-| 没有 Key 也能跑 | 文字记账走离线规则，账单 / 统计 / 预算 / 示例数据全部正常；只有小票识别会提示先配 `VLM_API_KEY` |
+| 报错 | 原因 | 解决 |
+|---|---|---|
+| `from versions: none` / 版本找不到 | **镜像源连不上**（包都在 PyPI 上，不是没有） | 换官方源：`.\.venv\Scripts\python.exe -m pip install -r requirements.lock.txt -i https://pypi.org/simple`（慢就换 `-i https://mirrors.aliyun.com/pypi/simple/`） |
+| `'python' 不是内部或外部命令` | Python 没进 PATH | 重装 Python，勾 **Add python.exe to PATH** |
+| `No module named numpy._core` | Python 版本是 3.14 | 装 3.13，`py -3.13 -m venv .venv` 重建，再按第 1 步装依赖 |
+| `run.bat` 闪一下就关 / 报 `No module named streamlit` | `.venv` 从别的机器拷来，或依赖装进了系统 Python | 删掉 `.venv`，重新执行第 1 步（两条命令都要） |
+
+> **为什么用 `requirements.lock.txt` 而不是 `requirements.txt`**：前者是 59 个包的完整快照，
+> 装出来和我们验证过的环境一致；后者只有 9 个直接依赖，间接依赖会随上游漂版本。
 
 > 数据库无需手动初始化：应用启动时自动建表（建表语句全是 `IF NOT EXISTS`）。
 > 要重置就删掉 `data/app.db` 再启动。
 >
 > 灌数据是**只增不删**：库里如果还留着旧版本生成的行，脚本会列出来并提示重置
 > （它不会自己删——多出来的那笔是真数据，不能替你决定）。
+
 ---
 
 ## 二、四项功能（4 / 4 全部打通）
@@ -166,28 +226,74 @@ bash run.sh
 
 ## 四、目录结构
 
-```
-accounting-assistant/
-├── app/
-│   ├── api.py            薄 REST 接口（12 个端点）
-│   ├── config.py         配置（从 .env 读）
-│   ├── constants.py      10 个分类、告警阈值
-│   ├── money.py          金额换算（元 ↔ 分）
-│   ├── db/               建表 SQL、数据库连接
-│   ├── services/         账单存取、统计、预算判断
-│   ├── llm/              模型调用、prompt、解析、离线兜底
-│   ├── ocr/              小票 / 截图识别
-│   └── ui/               5 个页面 + main.py 入口
-├── scripts/              6 个工具：示例数据生成、模型连通性检查、端到端自检、
-│                         小票测试图生成、等端口就绪、20 条评测集打分
-├── tests/                单元测试（按模块分文件）
-├── docs/                 01-09，见文末索引
-├── data/                 运行时数据库（不提交）
-├── assets/               README 用图 + 演示 PPT
-├── samples/receipts/     测试用小票图片
-├── Dockerfile / docker-compose.yml
-├── run.bat / run.sh      本地一键启动
-└── requirements.lock.txt 完整依赖快照（59 个包）
+```text
+Accounting-Assistant/
+├── README.md                    项目说明（本文件：简介 / 启动 / 功能 / 架构 / 分工）
+├── run.bat                      本地一键启动（Windows）：查 .venv → 补 .env → 起 Streamlit → 等端口好了开浏览器
+├── run.sh                       同上（macOS / Linux）
+├── Dockerfile                   运行镜像：python:3.13-slim、非 root、健康检查、启动自动灌数据
+├── docker-compose.yml           一条命令起服务：端口 8501、数据卷 ./data、.env 可选
+├── .dockerignore                裁构建上下文（.venv / data / docs 不进镜像）
+├── .env.example                 环境变量模板（复制成 .env 后填 Key）
+├── .gitignore                   .env / data/*.db / .venv / __pycache__ 都不进仓库
+├── .gitattributes               *.bat 强制 CRLF、*.sh / *.md / *.py 强制 LF
+├── .streamlit/config.toml       关使用统计、固定端口 8501、上传上限 10MB
+├── requirements.txt             9 个直接依赖（仅作说明，不要用它装）
+├── requirements-runtime.txt     运行镜像用的精简依赖
+├── requirements.lock.txt        59 个包的完整快照 ← 装环境用这个
+│
+├── app/                         应用代码
+│   ├── ui/
+│   │   ├── main.py              入口：建表、侧边栏（已记账 N 笔 / 模型状态）、5 个标签页
+│   │   ├── page_record.py       ① 记账页 + 确认卡片（打字 / 传图共用一张卡片）
+│   │   ├── page_bills.py        ② 账单页：按天分组、四维筛选、改一笔 / 删一笔
+│   │   ├── page_stats.py        ③ 统计页：分类饼图 + 月度趋势
+│   │   ├── page_budget.py       ④ 预算页：上限、进度条、超支变红
+│   │   └── page_chat.py         ⑤ 问账页：口语提问，金额由 SQL 算
+│   ├── services/                业务层，所有数字都在这儿算
+│   │   ├── ledger.py            账单增删改查 + 修正记录读写
+│   │   ├── stats.py             统计聚合（分类占比 / 月度趋势 / 环比）
+│   │   ├── budget.py            预算上限与三档告警判断
+│   │   └── corrections.py       修正记录的业务判断（只记真变了的字段）
+│   ├── llm/                     只负责理解人话，不碰金额计算
+│   │   ├── client.py            模型调用：JSON 输出四层回退、异常兜底
+│   │   ├── prompts.py           3 个 system prompt + few-shot 拼接
+│   │   ├── parser.py            记账解析 parse_record（真模型 → 离线规则）
+│   │   ├── query_parser.py      查账解析 parse_query（只出条件，不出数字）
+│   │   ├── classifier.py        分类兜底
+│   │   └── mock_llm.py          离线规则：关键词 + 正则，没 Key 也能演示
+│   ├── ocr/receipt.py           小票 / 截图识别：图片校验 → 视觉模型 → 字段清洗
+│   ├── db/
+│   │   ├── schema.sql           三张表的建表语句（含字段注释）
+│   │   └── conn.py              连接、事务、建表
+│   ├── money.py                 金额换算（元 ↔ 分），全项目唯一入口
+│   ├── constants.py             10 个固定分类、告警阈值、方向枚举
+│   ├── dates.py                 日期 / 月份格式校验
+│   ├── config.py                从 .env 读配置，识别占位符（假 Key 自动退离线）
+│   └── api.py                   薄 REST 接口（12 个端点，加分项，主链路不依赖）
+│
+├── scripts/                     6 个命令行工具
+│   ├── generate_sample_data.py  生成 120 笔示例账单（--anchor 固定基准日，--import 直接写库）
+│   ├── check_e2e.py             端到端自检：13 项，输入 → 解析 → 确认 → 入库 → 账单可见
+│   ├── check_models.py          模型连通性检查（文本 / 视觉各一次调用）
+│   ├── eval_accuracy.py         20 条评测集打分，四个维度分别计分
+│   ├── make_test_receipts.py    生成合成小票测试图
+│   └── wait_for_port.py         等端口就绪，好了再开浏览器
+│
+├── tests/                       单元测试 291 个，按模块分文件
+│   ├── conftest.py              临时库 fixture（每个用例一个干净的 SQLite）
+│   ├── test_{ledger,stats,budget}.py            账单增删改查 / 统计聚合 / 三档告警
+│   ├── test_{parser,query_parser,mock_parse}.py 记账解析 / 查账解析 / 离线规则
+│   ├── test_{receipt,api,corrections,page_record,sample_data}.py
+│   │                            小票识别 / REST / 修正记录 / 确认卡片 / 示例数据
+│   └── eval_cases.json          20 条评测集用例
+│
+├── docs/                        00–09 十份文档，逐份说明见文末「文档索引」
+├── samples/receipts/            小票测试图：3 张样例 + 1 张非账单图 + expected.json
+├── assets/                      README 用图（5 张截图）+ 演示.pptx
+└── data/                        运行时目录
+    ├── app.db                    SQLite 数据库（首次启动自动建表，不进仓库）
+    └── sample_transactions.csv   120 笔示例账单（这份是提交的，全队共用）
 ```
 
 | 模块 | 维护人 | 说明 |
@@ -268,15 +374,14 @@ accounting-assistant/
 
 ## 七、已知问题与未完成
 
-| 问题 | 影响 | 为什么不修 |
-|---|---|---|
-| 离线规则只认阿拉伯数字金额 | 「星巴克花了三十多」抓不到金额（`amount=None`），页面追问让用户手填 | 真模型路径能处理；离线只覆盖「数字 + 关键词」句式，够演示 |
-| 相对时间不认，会静默落到今天 | 「上周五吃饭50」「三个月前买鞋300」**金额对、日期错成今天**，不报错也不提示 | 要处理中文星期 /「N 个月前」/ 节假日，性价比低；日期在确认卡片上可直接改 |
-| 一张小票多笔明细只记总额 | 不拆单，用户要自己按总额记 | 拆单要处理明细行、折扣分摊 |
-| 查账问法覆盖有限 | 太口语的问题会提示「没听懂，换个说法」 | `parse_query` 走真模型、失败退离线规则（覆盖四类指标） |
-| 短数字日期歧义 | 「1-2人餐199」被当成 1 月 2 日（日期错，金额 199 不受影响） | 离线规则难以区分「1-2 人」与「1-2 日」，加量词黑名单易引入新误判 |
-| 界面样式未打磨 | 窄窗口会挤，没有统一配色 | 优先保证四项功能可演示 |
-| 无多用户 | 单机 SQLite，不做登录与账号隔离 | 题目不要求，明确不做 |
+| 问题 | 影响 |
+|---|---|
+| **相对时间不认，会静默落到今天** | 「上周五吃饭50」「三个月前买鞋300」**金额对、日期错成今天**，不报错也不提示（日期在确认卡片上可直接改） |
+| **短数字日期歧义** | 「1-2人餐199」被当成 1 月 2 日，金额 199 不受影响 |
+| 离线规则只认阿拉伯数字金额 | 「星巴克花了三十多」抓不到金额，页面追问让用户手填（真模型路径能处理） |
+
+> 另外四条——小票多笔不拆单、查账问法覆盖有限、界面未打磨、无多用户——以及每条的
+> 「为什么不修」，见 [`docs/04`](docs/04-未完成与取舍.md) §三。
 
 **未完成**：
 
@@ -321,6 +426,7 @@ accounting-assistant/
 
 | 文档 | 内容 |
 |---|---|
+| [`docs/00`](docs/00-方案设计.md) | **方案设计**：需求与场景、总体架构、数据设计、接口约定、技术选型 |
 | [`docs/01`](docs/01-分工与排期.md) | 分工、15 天排期、接口与表结构定义 |
 | [`docs/02`](docs/02-参考项目.md) | 参考项目与比对 |
 | [`docs/03`](docs/03-问题与解决.md) | 开发中遇到的 16 个问题与解决方式 |
@@ -333,21 +439,14 @@ accounting-assistant/
 
 **演示 PPT**：[演示 PPT](assets/答辩演示.pptx)（13 页，B 合并）
 
-| 页 | 谁 | 标题 |
+| 页 | 谁 | 讲什么 |
 |---|---|---|
-| 1 | — | 把功能，变成产品（封面） |
-| 2 | A | 一套字段，三个人并行 |
-| 3 | A | 金额存分，时间分两个 |
-| 4 | A | 评审打开就能跑：一条命令，零数据准备 |
-| 5 | B | 一句话进来，九个字段出去 |
-| 6 | B | 金额不是「取第一个数字」 |
-| 7 | B | 问账：模型只给条件，不许编数字 |
-| 8 | C | 两个入口，一张卡片 |
-| 9 | C | 小票链路：模型负责读，规则负责校正 |
-| 10 | C | 已知问题与取舍 |
-| 11 | D | 验收视角：走查 · 复现 · 校对 · 材料 |
-| 12 | D | 交付边界：谁做了什么，哪些没做 |
-| 13 | — | 感谢聆听（收尾） |
+| 1 | — | 封面：把功能，变成产品 |
+| 2–4 | A | 字段契约 / 金额与时间 / 一条命令跑起来 |
+| 5–7 | B | 九个字段 / 金额不是取第一个数字 / 问账只给条件 |
+| 8–10 | C | 两个入口 / 小票链路 / 已知问题与取舍 |
+| 11–12 | D | 验收视角 / 交付边界 |
+| 13 | — | 收尾 |
 
 > 全篇 16:9、微软雅黑，页码按合并后的 13 页重排，页脚保留每页负责人的署名
 > （A 数据层 / B AI 理解层 / C 记账页与识别 / D 验收视角）。
