@@ -511,7 +511,7 @@ def render_confirm_card(record: dict) -> dict | None:
             st.caption("解析方式未标记")
         elapsed = record.get("_elapsed")
         if isinstance(elapsed, (int, float)):
-            st.caption(f"⏱ 本次识别耗时 {elapsed:.1f} 秒（答辩时可以现场报这个数）")
+            st.caption(f"⏱ 本次识别耗时 {elapsed:.1f} 秒")
 
         missing = list(record.get("missing_fields") or [])
         if missing:
